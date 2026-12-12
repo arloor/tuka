@@ -2,7 +2,7 @@
 
 本文档面向希望深入了解 Tuka 内部架构、多模型栈、零外部依赖本地存储、打包签名策略以及完整测试验证流程的开发者。
 
-方案和完工说明按版本写入数据目录；SQLite 事件保存目录引用、审批与结构化 Todo。删除聊天不删除正式文件。详见[会话工作产物](work-artifacts.md)。
+实施方案按版本写入数据目录；SQLite 事件保存目录引用、审批与结构化 Todo。删除聊天不删除正式文件。详见[会话工作产物](work-artifacts.md)。
 
 ---
 
@@ -90,7 +90,7 @@ Tuka 原生适配四类主流模型 Provider，并在 `daemon/internal/harness/m
 - **系统提示词设计原则（面向现代推理 / 编码模型）**：
   - **留边界、砍微操（Less is More）**：现代 GPT（GPT-5+/Codex）与 Gemini 推理模型会高度字面化地遵循指令。主系统提示词（`daemon/internal/agentapp/agent.go`）只写清不可违背的**硬红线**（安全、权限边界、事实性、停止条件）与高层次目标，不编写过程级微操（如“修改前核对 git 状态”、“每步如何切片读文件”），避免字面严格遵循叠加自回归惯性诱发机械重复调用（历史上曾因“修改前核对 git 状态”在并行改动场景下触发上百次重复 `git status --short` 前缀）。
   - **优先做减法而非“补丁叠补丁”**：排查 Agent 异常行为时，优先删减冲突或过细的旧规则、审视工具描述与思考强度配置，而非针对个案继续堆叠反面禁令，防止过度提示（over-prompting）稀释注意力或制造新的死板行为。
-  - **压缩提示词只记录客观切片事实**：`daemon/internal/contextcompact/summarizer.go` 只定义紧凑、客观的历史切片检查点格式（不复读系统指令、根 `AGENTS.md`/`TUKA.md` 与 `activeWorkV1` 工作快照；保留精确锚点与最新有效验证结果；仅客观记录截至该切片的未验证项与阻塞，不给主 Agent 编排指令式审查清单，且因尾留原文可能包含更新的交付与完工说明，禁止断言“当前尚未交付或缺少 walkthrough”）。
+  - **压缩提示词只记录客观切片事实**：`daemon/internal/contextcompact/summarizer.go` 只定义紧凑、客观的历史切片检查点格式（不复读系统指令、根 `AGENTS.md`/`TUKA.md` 与 `activeWorkV1` 工作快照；保留精确锚点与最新有效验证结果；仅客观记录截至该切片的未验证项与阻塞，不给主 Agent 编排指令式审查清单，且因尾留原文可能包含更新的交付与最终回复，禁止断言“当前尚未交付或仍未完成”）。
 - **可选可观测性（Telemetry）**：支持通过环境变量或 `config.json` 的 `telemetry` 字段开启 OpenTelemetry / APMPlus OTLP 上报，记录 LLM Span 与 Token 指标。
 
 ---

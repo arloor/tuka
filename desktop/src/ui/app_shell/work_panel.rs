@@ -485,7 +485,7 @@ impl TukaApp {
     ) -> gpui::AnyElement {
         if artifacts.documents.is_empty() && artifacts.todos.is_none() {
             return div().p_4().text_sm().text_color(cx.theme().muted_foreground)
-                .child("当前会话还没有产物。Plan 模式或复杂任务生成的实施方案、任务清单和完工说明会显示在这里。")
+                .child("当前会话还没有产物。Plan 模式或复杂任务生成的实施方案和任务清单会显示在这里。")
                 .into_any_element();
         }
         let selected = self.work.selected.as_deref();

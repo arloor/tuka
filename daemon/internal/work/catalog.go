@@ -187,9 +187,6 @@ func (t *turn) state(s snapshot) (string, error) {
 		if t.docs.byWork(s.ID, "implementation_plan") != nil {
 			s.Plan = nil
 		}
-		if t.docs.byWork(s.ID, "walkthrough") != nil {
-			s.Report = nil
-		}
 	}
 	b, err := json.Marshal(s)
 	return string(b), err
@@ -214,9 +211,6 @@ func (t *turn) restore(s *snapshot, kind string) error {
 	if kind == "implementation_plan" {
 		s.Plan = d
 		s.PlanRev = latest
-	} else {
-		s.Report = d
-		s.ReportRev = e.Revision
 	}
 	return nil
 }
@@ -345,11 +339,6 @@ func (f Files) migrate(sid string, ev *session.Event, call string, raw map[strin
 		if s.Review && r.Approval == "/approve "+s.Ticket {
 			ticket = s.Ticket
 		}
-	case "walkthrough":
-		if s.ReportRev != r.Revision {
-			return entry{}, false
-		}
-		original = s.Report
 	default:
 		return entry{}, false
 	}

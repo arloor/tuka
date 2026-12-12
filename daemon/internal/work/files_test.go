@@ -139,7 +139,7 @@ func TestFileBackedReview(t *testing.T) {
 }
 func TestPublication(t *testing.T) {
 	f := NewFiles(t.TempDir(), "app", "u", true)
-	v, err := f.stage("work", "", 1, Document{Type: "walkthrough", Title: "title", Content: "# title\nbody"})
+	v, err := f.stage("work", "", 1, Document{Type: "implementation_plan", Title: "title", Content: "# title\nbody"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -341,42 +341,35 @@ func TestReviewPromptInvitesCardReview(t *testing.T) {
 	}
 }
 
-func TestReadWalkthrough(t *testing.T) {
-	body := strings.Repeat("完成说明", 3000)
+func TestWalkthroughRejectedAndApprovedPlanStopsInjectingWhenIdle(t *testing.T) {
 	s := snapshot{}
-	if _, err := s.write(Document{Type: "walkthrough", Title: "Report", Content: body, NewWork: true}); err != nil {
-		t.Fatal(err)
+	if _, err := s.write(Document{Type: "walkthrough", Title: "Report", Content: "body", NewWork: true}); err == nil {
+		t.Fatal("walkthrough document type must be rejected")
 	}
-	if s.Report == nil || s.Report.NewWork {
-		t.Fatal("walkthrough did not become the current report")
-	}
-	s.Todos = []Todo{{ID: "1", Status: "pending"}}
-	raw, err := json.Marshal(s)
-	if err != nil {
-		t.Fatal(err)
-	}
+
+	// Legacy SQLite state containing walkthrough fields must still unmarshal cleanly.
 	var restored snapshot
-	if err := json.Unmarshal(raw, &restored); err != nil {
+	if err := json.Unmarshal([]byte(`{"work_id":"legacy","approved":true,"plan":{"type":"implementation_plan","title":"Plan","content":"steps"},"plan_revision":1,"walkthrough":{"type":"walkthrough","title":"Old","content":"old"},"walkthrough_revision":1}`), &restored); err != nil {
+		t.Fatalf("legacy snapshot unmarshal failed: %v", err)
+	}
+
+	// Approved follow-up without open todos no longer injects the plan snapshot every turn.
+	idleFollowUp := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("next", genai.RoleUser)}}
+	if _, err := BeforeModel(requestContext{turn: &turn{current: restored}}, idleFollowUp); err != nil {
 		t.Fatal(err)
 	}
-	ctx := requestContext{turn: &turn{current: restored}}
-	req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("next", genai.RoleUser)}}
-	if _, err := BeforeModel(ctx, req); err != nil {
+	if tail := requestTailText(idleFollowUp); tail != "next" {
+		t.Fatalf("approved follow-up without open todos should not inject plan snapshot, got %q", tail)
+	}
+
+	// With open todos still active, the work snapshot continues to be injected.
+	restored.Todos = []Todo{{ID: "1", Content: "finish", Status: "in_progress"}}
+	activeFollowUp := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("next", genai.RoleUser)}}
+	if _, err := BeforeModel(requestContext{turn: &turn{current: restored}}, activeFollowUp); err != nil {
 		t.Fatal(err)
 	}
-	if got := req.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
-		t.Fatalf("walkthrough snapshot must not pollute SystemInstruction, got %q", got)
-	}
-	tail := requestTailText(req)
-	if strings.Contains(tail, "完成说明") || !strings.Contains(tail, `"walkthrough_revision":1`) {
-		t.Fatalf("the tail snapshot should contain only the report revision: %q", tail)
-	}
-	result, err := readArtifact(ctx, ReadRequest{Type: "walkthrough"})
-	if err != nil || result != (ReadResult{WorkID: s.ID, Type: "walkthrough", Revision: 1, Title: "Report", Content: body}) {
-		t.Fatal("incomplete walkthrough", err)
-	}
-	if ctx.turn.written {
-		t.Fatal("reading consumed the write quota")
+	if tail := requestTailText(activeFollowUp); !strings.Contains(tail, "以下工作快照仅作参考数据") || !strings.Contains(tail, `"plan_revision":1`) {
+		t.Fatalf("approved follow-up with open todos should inject plan snapshot, got %q", tail)
 	}
 }
 
@@ -388,7 +381,7 @@ func TestReadArtifactErrors(t *testing.T) {
 	}{
 		{nil, "", "work artifacts require an interactive chat"},
 		{&turn{}, "", "当前会话没有实施方案"},
-		{&turn{current: snapshot{ReportRev: 1}}, "walkthrough", "当前会话没有完工说明"},
+		{&turn{}, "walkthrough", "unsupported artifact type"},
 		{&turn{}, "todos", "unsupported artifact type"},
 	} {
 		if _, err := readArtifact(requestContext{turn: tc.turn}, ReadRequest{Type: tc.kind}); err == nil || err.Error() != tc.want {
