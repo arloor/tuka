@@ -91,7 +91,11 @@ Tuka 统一通过 ADK `skill.Source` 接入内置与本地技能，并采用**�
 - `.tuka/skills/*/SKILL.md`
 - `.agents/skills/*/SKILL.md`
 - `.codex/skills/*/SKILL.md`
-- 用户目录下的 `.system/*/SKILL.md`
+- 用户目录下的 `~/.tuka/skills/.system/*/SKILL.md` 与 `~/.agents/skills/.system/*/SKILL.md`（刻意忽略 `~/.codex/skills/.system`，避免 Codex CLI 私有系统技能静默更新打穿 Tuka 会话的 Prompt Cache）
+
+### 会话级冻结（Prompt Cache 友好）
+
+在交互会话首轮运行时，`workspace.Loader.Plugin` 会将当前工作区的 `AGENTS.md` / `TUKA.md` 指导提示词与本地 Skill 元数据目录冻结保存到会话状态中；后续轮次直接复用该冻结快照，避免外部或同会话内修改规则文件/技能目录导致 `SystemInstruction` 漂移并击穿前缀缓存。仅当切换工作区目录或触发上下文压缩（Compaction）后才重新扫描刷新快照；调用 `load_skill` 读取技能正文或通过设置页查看技能列表时仍按实时磁盘内容读取。
 
 ### 覆盖优先级
 

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,21 +27,28 @@ type localSkillSource struct {
 	fallback skill.Source
 }
 
-func (s *localSkillSource) catalog(ctx context.Context) ([]Skill, error) {
+func (s *localSkillSource) catalog(ctx context.Context, useFrozen bool) ([]Skill, error) {
 	roots := SessionRoots(nil, s.loader.Fallback)
-	if ctx, ok := ctx.(agent.ReadonlyContext); ok {
-		roots = SessionRoots(ctx.ReadonlyState(), s.loader.Fallback)
+	var state agent.ReadonlyContext
+	if rc, ok := ctx.(agent.ReadonlyContext); ok {
+		state = rc
+		roots = SessionRoots(rc.ReadonlyState(), s.loader.Fallback)
 	}
 	if len(roots) > 0 {
 		if _, err := NormalizeRoots(roots, s.loader.Denied); err != nil {
 			return nil, err
 		}
 	}
+	if useFrozen && state != nil {
+		if snap, ok := loadSessionSnapshot(state.ReadonlyState()); ok && slices.Equal(snap.Roots, roots) {
+			return snap.toSkills(), nil
+		}
+	}
 	return s.loader.Load(roots).Skills, nil
 }
 
-func (s *localSkillSource) find(ctx context.Context, name string) (*Skill, error) {
-	catalog, err := s.catalog(ctx)
+func (s *localSkillSource) find(ctx context.Context, name string, useFrozen bool) (*Skill, error) {
+	catalog, err := s.catalog(ctx, useFrozen)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +64,7 @@ func (s *localSkillSource) find(ctx context.Context, name string) (*Skill, error
 }
 
 func (s *localSkillSource) ListFrontmatters(ctx context.Context) ([]*skill.Frontmatter, error) {
-	catalog, err := s.catalog(ctx)
+	catalog, err := s.catalog(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +90,7 @@ func (s *localSkillSource) ListFrontmatters(ctx context.Context) ([]*skill.Front
 }
 
 func (s *localSkillSource) LoadFrontmatter(ctx context.Context, name string) (*skill.Frontmatter, error) {
-	sk, err := s.find(ctx, name)
+	sk, err := s.find(ctx, name, true)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +101,7 @@ func (s *localSkillSource) LoadFrontmatter(ctx context.Context, name string) (*s
 }
 
 func (s *localSkillSource) LoadInstructions(ctx context.Context, name string) (string, error) {
-	sk, err := s.find(ctx, name)
+	sk, err := s.find(ctx, name, false)
 	if err != nil {
 		return "", err
 	}
@@ -120,7 +128,7 @@ func (s *localSkillSource) LoadInstructions(ctx context.Context, name string) (s
 }
 
 func (s *localSkillSource) LoadResource(ctx context.Context, name, resourcePath string) (io.ReadCloser, error) {
-	sk, err := s.find(ctx, name)
+	sk, err := s.find(ctx, name, false)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +142,7 @@ func (s *localSkillSource) LoadResource(ctx context.Context, name, resourcePath 
 }
 
 func (s *localSkillSource) ListResources(ctx context.Context, name, subpath string) ([]string, error) {
-	sk, err := s.find(ctx, name)
+	sk, err := s.find(ctx, name, false)
 	if err != nil {
 		return nil, err
 	}

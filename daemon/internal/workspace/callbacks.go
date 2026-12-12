@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"google.golang.org/adk/v2/agent"
@@ -16,7 +17,12 @@ func (l Loader) BeforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LL
 	if _, err := NormalizeRoots(roots, l.Denied); err != nil {
 		return nil, err
 	}
-	prompt := l.Load(roots).Prompt()
+	var prompt string
+	if snap, ok := loadSessionSnapshot(ctx.ReadonlyState()); ok && slices.Equal(snap.Roots, roots) {
+		prompt = snap.Prompt
+	} else {
+		prompt = l.Load(roots).Prompt()
+	}
 	if req.Config == nil {
 		req.Config = &genai.GenerateContentConfig{}
 	}

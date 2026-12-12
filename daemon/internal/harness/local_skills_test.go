@@ -140,7 +140,8 @@ func (*localSkillModel) GenerateContent(_ context.Context, req *model.LLMRequest
 func TestLocalSkillSourceRespectsRootsAndRefresh(t *testing.T) {
 	home, first, second := t.TempDir(), t.TempDir(), t.TempDir()
 	for _, item := range []struct{ root, relative, marker string }{
-		{home, ".codex/skills/.system/shared", "system"},
+		{home, ".codex/skills/.system/ignored-codex-sys", "codex-system-ignored"},
+		{home, ".codex/skills/shared", "codex-user"},
 		{home, ".agents/skills/shared", "user-agents"},
 		{home, ".tuka/skills/shared", "user-tuka"},
 		{first, ".tuka/skills/shared", "first"},
@@ -150,11 +151,15 @@ func TestLocalSkillSourceRespectsRootsAndRefresh(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte("---\nname: shared\ndescription: "+item.marker+"\n---\n"+item.marker), 0600); err != nil {
+		name := filepath.Base(item.relative)
+		if err := os.WriteFile(p, []byte("---\nname: "+name+"\ndescription: "+item.marker+"\n---\n"+item.marker), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	src := (workspace.Loader{Home: home, Fallback: first}).SkillSource(nil)
+	if _, err := src.LoadFrontmatter(context.Background(), "ignored-codex-sys"); err == nil {
+		t.Fatal("~/.codex/skills/.system must be ignored")
+	}
 	for _, tc := range []struct {
 		name  string
 		roots any

@@ -146,7 +146,7 @@ func isCompactionEvent(event *session.Event) bool {
 }
 
 func isInternalEvent(event *session.Event) bool {
-	return usermemory.IsSnapshot(event)
+	return usermemory.IsSnapshot(event) || workspace.IsSnapshot(event)
 }
 
 func compactionStatusMetadata(event *session.Event) (map[string]any, bool) {

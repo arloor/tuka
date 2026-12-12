@@ -341,7 +341,12 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 		app.DefaultModel = providers[0]
 	}
 
-	var memoryPlugins []*plugin.Plugin
+	var runnerPlugins []*plugin.Plugin
+	workspacePlugin, wsPluginErr := workspaceLoader.Plugin(services.Sessions)
+	if wsPluginErr != nil {
+		return app, fmt.Errorf("configure workspace snapshot plugin: %w", wsPluginErr)
+	}
+	runnerPlugins = append(runnerPlugins, workspacePlugin)
 	if cfg.Memory.Enabled && len(providers) > 0 {
 		directory := cfg.Memory.Directory
 		if directory == "" {
@@ -379,7 +384,7 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 		if pluginErr != nil {
 			return app, pluginErr
 		}
-		memoryPlugins = append(memoryPlugins, memoryPlugin)
+		runnerPlugins = append(runnerPlugins, memoryPlugin)
 		cfg.Instruction += usermemory.Instruction
 	}
 
@@ -660,7 +665,7 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 			SessionService: services.Sessions, ArtifactService: services.Artifacts, MemoryService: services.Memory,
 			AutoCreateSession: true,
 			Compaction:        compactionbridge.RunnerConfig(stack.Compaction),
-			PluginConfig:      runner.PluginConfig{Plugins: memoryPlugins},
+			PluginConfig:      runner.PluginConfig{Plugins: runnerPlugins},
 		})
 		if runnerErr != nil {
 			return app, fmt.Errorf("create %s ADK runner: %w", provider, runnerErr)

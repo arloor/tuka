@@ -20,7 +20,8 @@ func TestContextScopePrecedenceAndProgressiveSkills(t *testing.T) {
 	second := filepath.Join(base, "second")
 	files := map[string]string{
 		filepath.Join(home, ".codex", "AGENTS.md"):                             "codex-user-rule",
-		filepath.Join(home, ".codex", "skills", ".system", "core", "SKILL.md"): "---\nname: core\ndescription: large skill body\n---\n" + strings.Repeat("BODY_CANARY", 10000),
+		filepath.Join(home, ".codex", "skills", ".system", "core", "SKILL.md"): "---\nname: core\ndescription: codex system skill\n---\n" + strings.Repeat("BODY_CANARY", 10000),
+		filepath.Join(home, ".codex", "skills", "custom", "SKILL.md"):          "---\nname: custom\ndescription: large skill body\n---\n" + strings.Repeat("BODY_CANARY", 10000),
 		filepath.Join(home, ".agents", "AGENTS.md"):                            "user-rule",
 		filepath.Join(home, ".tuka", "TUKA.md"):                                "tuka-user-rule",
 		filepath.Join(home, ".tuka", "skills", ".system", "sys", "SKILL.md"):   "---\nname: sys\ndescription: tuka system skill\n---\nTUKA_SYS_BODY",
@@ -103,7 +104,7 @@ func TestContextScopePrecedenceAndProgressiveSkills(t *testing.T) {
 	}
 	if len(c.Skills) != 4 ||
 		c.Skills[0].Name != "build" || c.Skills[0].Description != "project tuka build" ||
-		c.Skills[1].Name != "core" ||
+		c.Skills[1].Name != "custom" || c.Skills[1].Description != "large skill body" ||
 		c.Skills[2].Name != "deploy" || c.Skills[2].Description != "tuka user deploy" ||
 		c.Skills[3].Name != "sys" || c.Skills[3].Description != "tuka system skill" {
 		t.Fatalf("skills: %#v", c.Skills)

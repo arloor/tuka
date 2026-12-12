@@ -105,7 +105,12 @@ func (l Loader) Load(roots []string) Context {
 		addInstruction(filepath.Join(l.Home, ".agents", "AGENTS.md"), "user")
 		addInstruction(filepath.Join(l.Home, ".tuka", "TUKA.md"), "user")
 		for _, name := range []string{".codex", ".agents", ".tuka"} {
-			skillDirs = append(skillDirs, filepath.Join(l.Home, name, "skills", ".system"), filepath.Join(l.Home, name, "skills"))
+			// Skip ~/.codex/skills/.system: those are Codex CLI internal skills
+			// auto-refreshed on CLI updates and would mutate live Tuka prompts.
+			if name != ".codex" {
+				skillDirs = append(skillDirs, filepath.Join(l.Home, name, "skills", ".system"))
+			}
+			skillDirs = append(skillDirs, filepath.Join(l.Home, name, "skills"))
 		}
 	}
 	for _, root := range roots {
