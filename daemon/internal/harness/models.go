@@ -31,7 +31,7 @@ type configuredModelStack struct {
 	CompactionLLM      adkmodel.LLM
 	AuxiliaryLLM       adkmodel.LLM
 	MemoryLLM          adkmodel.LLM
-	SearchLLM          adkmodel.LLM
+	SearchLLM          *adkbridge.Bridge
 	SubagentLLM        *adkbridge.Bridge
 	WebSearchModel     string
 	MaxOutputTokens    int32

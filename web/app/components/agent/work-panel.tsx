@@ -83,7 +83,8 @@ export function workCards(index: ToolExecutionIndex, events: AgentEvent[]) {
     if (kind !== "todos" && (typeof data.title !== "string" || typeof data.content !== "string")) return [];
     if (kind === "todos" && (resultLocation ?? callLocation).eventIndex < lastKeep) return [];
     const group = `${saved.work_id}:${kind}`;
-    const latestKey = kind === "todos" ? group : String(kind);
+    const artifactId = typeof saved.artifact_id === "string" ? saved.artifact_id : "";
+    const latestKey = artifactId || (kind === "todos" ? group : String(kind));
     const latest = !seen.has(latestKey);
     if (kind === "todos" && !latest) return [];
     seen.add(latestKey);
@@ -98,17 +99,21 @@ export function workCards(index: ToolExecutionIndex, events: AgentEvent[]) {
     let status: "history" | "current" | "pending" | "approved" | "kept" =
       latest ? "current" : "history";
     if (latest && ticket) {
+      const approved = artifactId && events.some((event, i) => i > (resultLocation ?? callLocation).eventIndex && isUserEvent(event) && parseWorkCommand(eventText(event))?.kind === "approve" && parseWorkCommand(eventText(event))?.ticket === ticket);
       const close = commands.find((command) =>
         command.eventIndex > (resultLocation ?? callLocation).eventIndex &&
         (command.kind === "plan" || command.ticket === ticket ||
           (command.kind === "keep" && !command.ticket)),
       );
-      status = close?.kind === "approve" ? "approved" : close?.kind === "keep" ? "kept" :
-        close?.kind === "plan" ? "history" : "pending";
+      status = approved || close?.kind === "approve" ? "approved" : close?.kind === "keep" ? "kept" :
+        !artifactId && close?.kind === "plan" ? "history" : "pending";
     }
     return [{
       key: `${group}:${revision}`, location: toolPartLocationKey(callLocation),
-      group, kind, latest, title, revision, status, todos,
+      group, kind, latest, title, revision, status, todos, artifactId,
+      path: typeof saved.file_path === "string" ? saved.file_path : "",
+      unavailable: saved.file_unavailable === true,
+      source: typeof saved.source === "string" ? saved.source : "",
       heading: kind === "todos" ? `任务清单 ${progress}` :
         `${kind === "walkthrough" ? "完工说明" : "实施方案"} · ${title}`,
       content: String(data.content ?? ""),
@@ -122,18 +127,17 @@ export type WorkCard = ReturnType<typeof workCards>[number];
 export type ReviewActions = {
   disabled: boolean;
   hasDraft: boolean;
-  approve: () => void;
-  keep: () => void;
-  comment: (quote?: string) => void;
+  approve: (card: WorkCard) => void;
+  comment: (card: WorkCard, quote?: string) => void;
 };
 
-function ReviewButtons({ review, onComment }: { review: ReviewActions; onComment: () => void }) {
+function ReviewButtons({ card, review, onComment }: { card: WorkCard; review: ReviewActions; onComment: () => void }) {
   return <div className="agent-work-actions">
-    <button type="button" className="agent-work-primary" disabled={review.disabled} onClick={review.approve}>
+    <button type="button" className="agent-work-primary" disabled={review.disabled} onClick={() => review.approve(card)}>
       {review.hasDraft ? "附注并批准" : "批准并执行"}
     </button>
     <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={onComment}>提出修改</button>
-    <button type="button" disabled={review.disabled} onClick={review.keep}>仅保留</button>
+
   </div>;
 }
 
@@ -147,6 +151,7 @@ export function WorkDocument({ card, previous, review, compact = false }: {
 }) {
   const cardRef = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState<boolean>();
+  const [pathCopied, setPathCopied] = useState(false);
   const [copied, setCopied] = useState(false);
   const open = expanded ?? (!compact && (card.status === "pending" ||
     (card.kind === "walkthrough" && card.latest)));
@@ -162,6 +167,10 @@ export function WorkDocument({ card, previous, review, compact = false }: {
       <button type="button" onClick={async () => setCopied(await copyTextToClipboard(card.content))}>
         {copied ? "已复制" : "复制 Markdown"}
       </button>
+      {card.path && review && <button type="button" title={card.path} onClick={async () => setPathCopied(await copyTextToClipboard(card.path))}>{pathCopied ? "已复制服务端路径" : "复制服务端路径"}</button>}
+      {card.source && <span title={card.source}>已导入</span>}
+      {card.unavailable && <span>文件不可用</span>}
+      {card.artifactId && card.kind === "implementation_plan" && !card.unavailable && card.status !== "pending" && review && <button type="button" onClick={() => review.comment(card)}>基于此版修订</button>}
       <a download={`${card.key.replaceAll(":", "-")}.md`}
         href={`data:text/markdown;charset=utf-8,${encodeURIComponent(card.content)}`}>导出</a>
     </div>
@@ -174,12 +183,12 @@ export function WorkDocument({ card, previous, review, compact = false }: {
         </div>)}
       </div>
     </details>}
-    {card.status === "pending" && review && <ReviewButtons review={review} onComment={() => {
+    {card.status === "pending" && review && <ReviewButtons card={card} review={review} onComment={() => {
       const selection = window.getSelection();
       // Both endpoints must be inside this card.
       const quote = selection?.anchorNode && selection.focusNode &&
         cardRef.current?.contains(selection.anchorNode) && cardRef.current.contains(selection.focusNode);
-      review.comment(quote ? selection?.toString().trim().slice(0, 1000) : undefined);
+      review.comment(card, quote ? selection?.toString().trim().slice(0, 1000) : undefined);
     }} />}
   </section>;
 }
@@ -195,7 +204,7 @@ export function WorkPanel({ cards, pending, review }: {
   return <div className="agent-work" onClick={(event) => event.stopPropagation()}>
     {pending && <section className="agent-plan-review" aria-label="待审方案">
       <strong>待审方案 · {pending.title} <span className="agent-work-badge">v{pending.revision}</span></strong>
-      <ReviewButtons review={review} onComment={() => review.comment()} />
+      <ReviewButtons card={pending} review={review} onComment={() => review.comment(pending)} />
     </section>}
     {cards.length > 0 && <details>
       <summary>{todos ? `${todos.heading}${current ? ` · ${current.content}` : ""}` : "工作产物"}</summary>
@@ -203,7 +212,7 @@ export function WorkPanel({ cards, pending, review }: {
         {todos?.todos.map((todo) => <div key={String(todo.id)}>
           {marks[String(todo.status)]} {String(todo.content)}{todo.reason ? ` · ${todo.reason}` : ""}
         </div>)}
-        {documents.map((card, index) => <WorkDocument key={card.key} card={card} compact
+        {documents.map((card, index) => <WorkDocument key={card.key} card={card} review={review} compact
           previous={documents.slice(index + 1).find((version) => version.group === card.group)} />)}
       </div>
     </details>}

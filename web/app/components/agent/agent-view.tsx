@@ -203,6 +203,7 @@ export type AgentPartType =
   | "thinking"
   | "tool_call"
   | "tool_result"
+  | "work_mode"
   | "hosted_tool_status"
   | "compaction";
 
@@ -716,6 +717,7 @@ export function normalizePart(value: unknown): AgentPart | null {
     explicitType === "thinking" ||
     explicitType === "tool_call" ||
     explicitType === "tool_result" ||
+    explicitType === "work_mode" ||
     explicitType === "hosted_tool_status" ||
     explicitType === "compaction"
   ) {

@@ -1,4 +1,4 @@
-import { approvalCommand, parseWorkCommand, WorkPanel, workCards } from "~/components/agent/work-panel";
+import { approvalCommand, parseWorkCommand, WorkPanel, workCards, type WorkCard } from "~/components/agent/work-panel";
 import {
   isValidElement,
   memo,
@@ -1897,6 +1897,14 @@ export default function AgentPage() {
                     return next;
                   });
                 }
+              } else if (event.type === "work_mode_changed") {
+                const rec = asRecord(event.payload);
+                const sid = firstString(rec, ["sessionId"]);
+                const mode = normalizeEvent(rec?.event, makeLocalId());
+                if (sid && mode && sid === activeSessionIdRef.current) {
+                  updateConversationView(sessionKey(sid), current => current.events.some(e => e.id === mode.id)
+                    ? current : { ...current, events: [...current.events, mode] });
+                }
               } else if (event.type === "session_title_updated") {
                 const rec = asRecord(event.payload);
                 const sid = firstString(rec, ["sessionId", "session_id"]);
@@ -2184,6 +2192,8 @@ export default function AgentPage() {
   const planModeRequested = useMemo(() => {
     for (let i = events.length - 1; i >= 0; i--) {
       const event = events[i];
+      const mode = event.author === "system" && event.parts.find(p => p.type === "work_mode");
+      if (mode) return mode.status === "plan";
       if (event.author !== "user") continue;
       const text = event.parts.find(p => p.type === "text")?.text?.trim() ?? "";
       const command = parseWorkCommand(text);
@@ -3727,20 +3737,38 @@ export default function AgentPage() {
     ]
   );
   const cards = useMemo(() => workCards(toolExecutions, events), [toolExecutions, events]);
-  const pendingPlan = cards.find((card) => card.status === "pending");
-  const reviewingPlan = !!pendingPlan || planModeRequested;
+  const reviewingPlan = planModeRequested;
+  const pendingPlan = reviewingPlan ? cards.find((card) => card.status === "pending") : undefined;
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const exitPlan = async () => {
+    const id = activeSessionId;
+    if (!id || switchingMode) return;
+    const key = sessionKey(id);
+    setSwitchingMode(true);
+    try {
+      const response = await tukaFetch(activeTargetRef.current, `sessions/${encodeURIComponent(id)}/work-mode`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "auto", ticket: pendingPlan?.ticket }),
+      });
+      if (!response.ok) throw new Error(await responseError(response));
+      const detail = extractSessionDetail(await response.json());
+      if (!runsRef.current.has(key)) updateConversationView(key, current => ({ ...current, events: detail.events }));
+    } catch (error) {
+      updateConversationView(key, current => ({ ...current, error: error instanceof Error ? error.message : "切换失败，请升级服务端" }));
+    } finally { setSwitchingMode(false); }
+  };
   const review = {
     disabled: running || !!pendingQuestion || !!pendingImages.length || !!pendingFiles.length ||
       readingImages || readingFiles || conversationLoading || rollingBack,
     hasDraft: !!input.trim(),
-    approve: () => {
-      if (pendingPlan && !review.disabled) sendMessage(approvalCommand(pendingPlan.ticket, input));
+    approve: (card: WorkCard) => {
+      if (card.ticket && !review.disabled) sendMessage(approvalCommand(card.ticket, input));
     },
-    keep: () => {
-      if (pendingPlan && !review.disabled) sendMessage(`/keep ${pendingPlan.ticket}`, true);
-    },
-    comment: (quote?: string) => {
-      if (quote) setInput((draft) => `关于「${quote}」，请修改：${draft ? ` ${draft}` : ""}`);
+    comment: (card: WorkCard, quote?: string) => {
+      setInput(draft => {
+        const prefix = card.artifactId ? `/plan @artifact:${card.artifactId}:${card.revision} ` : "";
+        return prefix + (quote ? `关于「${quote}」，请修改：` : "") + draft.replace(/^\/plan (?:@artifact:\S+ )?/, "");
+      });
       textareaRef.current?.focus();
     },
   };
@@ -5048,9 +5076,10 @@ export default function AgentPage() {
               onSubmit={handleSubmit}
             >
               <button type="button" className="agent-plan-toggle" title="切换自动执行 / 先制定方案"
-                disabled={reviewingPlan}
+                disabled={running || switchingMode || conversationLoading || rollingBack}
                 aria-pressed={reviewingPlan || input.startsWith("/plan ")}
                 onClick={() => {
+                  if (reviewingPlan) { void exitPlan(); return; }
                   setInput(input.startsWith("/plan ") ? input.slice(6) : `/plan ${input}`);
                   textareaRef.current?.focus();
                 }}>{reviewingPlan || input.startsWith("/plan ") ? "Plan" : "Auto"}</button>
@@ -5272,7 +5301,7 @@ export default function AgentPage() {
             <h2 id="delete-dialog-title">删除这段对话？</h2>
             <p id="delete-dialog-description">
               “{deleteTarget.title}
-              ”及其中的所有消息都将被永久删除，此操作无法撤销。
+              ”及其中的所有消息都将被永久删除，已保存的 Artifact 文件仍保留。
             </p>
             <div className="agent-dialog-actions">
               <button

@@ -81,7 +81,7 @@ func TestPlanPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"shell", "Edit", "Write", "apply_patch", "browser_agent", "computer_agent", "memory_write", "unknown"} {
+	for _, name := range []string{"shell", "Edit", "Write", "apply_patch", "browser_agent", "computer_agent", "memory_write", "web_search", "web_fetch", "mcp_unknown", "unknown"} {
 		if current(ctx).allowed(name) {
 			t.Error(name)
 		}
@@ -156,7 +156,7 @@ func TestRestoreAfterCompaction(t *testing.T) {
 		t.Fatalf("work snapshot leaked approval ticket: %q", tail)
 	}
 	declarations := req.Config.Tools[0].FunctionDeclarations
-	if len(declarations) != 1 || declarations[0].Name != "read_artifact" {
+	if len(declarations) != 2 || declarations[0].Name != "Write" || declarations[1].Name != "read_artifact" {
 		t.Fatal(declarations)
 	}
 	for _, req := range []ReadRequest{{}, {Type: " implementation_plan "}} {
@@ -235,6 +235,11 @@ func TestReviewAcrossSQLiteRestart(t *testing.T) {
 	res, err := services.Sessions.Get(ctx, &session.GetRequest{AppName: "main", UserID: "u", SessionID: "s"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	files := NewFiles(t.TempDir(), "main", "u", true)
+	legacy := files.Catalog(res.Session)
+	if len(legacy) != 2 || legacy[1].Ticket == "" || legacy[1].File != files.Catalog(res.Session)[1].File {
+		t.Fatal("legacy migration not idempotent", len(legacy))
 	}
 	resumed, _, err := Begin(ctx, res.Session, "continue")
 	if err != nil {
@@ -480,7 +485,7 @@ func TestBeforeModelStaticPromptAndToolStability(t *testing.T) {
 		t.Fatal("follow-up turn should not repeat one-shot approval note")
 	}
 
-	// Plan mode and /keep keep static SystemInstruction while moving mode instructions to tail and filtering Tools.
+	// Plan mode and /keep keep static SystemInstruction while moving mode instructions to tail without changing Tools.
 	planCtx := requestContext{turn: &turn{readOnly: true, current: snapshot{ID: "plan", Review: true}}}
 	planReq := &model.LLMRequest{
 		Contents: []*genai.Content{genai.NewContentFromText("/plan design", genai.RoleUser)},
@@ -495,14 +500,14 @@ func TestBeforeModelStaticPromptAndToolStability(t *testing.T) {
 	if !strings.Contains(requestTailText(planReq), "当前 Plan 模式") {
 		t.Fatalf("plan mode missing tail instructions: %q", requestTailText(planReq))
 	}
-	if len(planReq.Config.Tools) != 1 {
-		t.Fatalf("read-only plan mode should strip non-function tool groups: %+v", planReq.Config.Tools)
+	if len(planReq.Config.Tools) != 2 || planReq.Config.Tools[1].GoogleSearch == nil {
+		t.Fatalf("plan must preserve tool groups: %+v", planReq.Config.Tools)
 	}
 	var names []string
 	for _, d := range planReq.Config.Tools[0].FunctionDeclarations {
 		names = append(names, d.Name)
 	}
-	if strings.Join(names, ",") != "update_todos,write_artifact,read_artifact" {
+	if strings.Join(names, ",") != "Write,update_todos,write_artifact,read_artifact" {
 		t.Fatalf("unexpected plan declarations: %v", names)
 	}
 
@@ -519,8 +524,8 @@ func TestBeforeModelStaticPromptAndToolStability(t *testing.T) {
 	if !strings.Contains(requestTailText(keepReq), "仅告知用户方案已保留") {
 		t.Fatalf("keep mode missing tail instructions: %q", requestTailText(keepReq))
 	}
-	if len(keepReq.Config.Tools) != 0 {
-		t.Fatalf("keep mode should strip all tools: %+v", keepReq.Config.Tools)
+	if len(keepReq.Config.Tools) != 2 || len(keepReq.Config.Tools[0].FunctionDeclarations) != 4 {
+		t.Fatalf("keep mode must preserve declarations: %+v", keepReq.Config.Tools)
 	}
 }
 
@@ -550,11 +555,11 @@ func TestBeginPromptCacheToolScope(t *testing.T) {
 		stored  session.Session
 		scope   string
 	}{
-		{"/plan investigate", nil, "plan"},
-		{"continue reviewing", created.Session, "plan"},
-		{"", created.Session, "plan"},
+		{"/plan investigate", nil, ""},
+		{"continue reviewing", created.Session, ""},
+		{"", created.Session, ""},
 		{"/approve ticket", created.Session, ""},
-		{"/keep ticket", created.Session, "keep"},
+		{"/keep ticket", created.Session, ""},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			ctx, _, err := Begin(t.Context(), tc.stored, tc.command)

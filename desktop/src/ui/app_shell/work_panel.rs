@@ -15,7 +15,9 @@ pub(super) struct WorkPanel {
 #[derive(Clone, Copy)]
 pub(crate) enum WorkAction {
     Approve,
-    Keep,
+    CopyPath,
+    Reveal,
+    Restore,
     Revise,
     Copy,
     Inspect,
@@ -28,6 +30,44 @@ pub(crate) type OnWorkAction = Rc<dyn Fn(WorkAction, &str, &mut Window, &mut App
 const TODOS_KEY: &str = "todos";
 
 impl TukaApp {
+    pub(super) fn exit_plan(&mut self, cx: &mut Context<Self>) {
+        let sid = self.current_vm.session_id.clone();
+        let id = sid.clone();
+        let api = self.api.clone();
+        let ticket = self
+            .current_vm
+            .work_artifacts()
+            .pending()
+            .and_then(|doc| doc.ticket)
+            .unwrap_or_default()
+            .to_owned();
+        let task = self
+            .rt
+            .spawn(async move { api.change_work_mode(&id, "auto", &ticket).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.current_vm.session_id != sid {
+                    return;
+                }
+                match result {
+                    Ok(Ok(detail)) => {
+                        if let Some(event) = detail
+                            .events
+                            .iter()
+                            .rev()
+                            .find(|e| e.parts.iter().any(|p| p.part_type == "work_mode"))
+                        {
+                            this.current_vm.apply_event(event);
+                            cx.notify();
+                        }
+                    }
+                    _ => this.set_banner("切换模式失败，请刷新会话或升级服务端", true, cx),
+                }
+            });
+        })
+        .detach();
+    }
     fn can_review_work(&self) -> bool {
         let sid = &self.current_vm.session_id;
         !sid.is_empty()
@@ -62,6 +102,43 @@ impl TukaApp {
                     self.open_inspector_responsive();
                 }
             }
+            WorkAction::Restore => {
+                let Some(doc) = doc.filter(|d| d.unavailable) else {
+                    return;
+                };
+                let (Some(id), Some(file)) = (doc.artifact_id, doc.file) else {
+                    return;
+                };
+                let (id, file, content) = (id.to_owned(), file.to_owned(), doc.markdown.to_owned());
+                let api = self.api.clone();
+                let sid = self.current_vm.session_id.clone();
+                let task = self
+                    .rt
+                    .spawn(async move { api.restore_artifact(&sid, &id, &file, &content).await });
+                cx.spawn(async move |this, cx| {
+                    let result = task.await;
+                    let _ = this.update(cx, |this, cx| match result {
+                        Ok(Ok(path)) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(path));
+                            this.set_banner("已恢复独立副本并复制路径，原审批不变", false, cx);
+                        }
+                        _ => this.set_banner("恢复失败，请刷新会话并核对历史正文", true, cx),
+                    });
+                })
+                .detach();
+            }
+            WorkAction::Reveal => {
+                if let Some(path) = doc.and_then(|d| d.file_path) {
+                    cx.reveal_path(std::path::Path::new(path));
+                }
+            }
+            WorkAction::CopyPath => {
+                let Some(path) = doc.and_then(|d| d.file_path) else {
+                    return;
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+                self.set_banner("已复制文件路径，可粘贴至同一 Tuka 的新会话", false, cx);
+            }
             WorkAction::Copy => {
                 let Some(doc) = doc else { return };
                 cx.write_to_clipboard(ClipboardItem::new_string(doc.markdown.to_owned()));
@@ -71,11 +148,22 @@ impl TukaApp {
                 self.follow_output = false;
                 self.work.expanded.insert(key.to_owned(), expanded);
             }
-            WorkAction::Revise | WorkAction::Approve | WorkAction::Keep => {
-                let Some(doc) = doc.filter(|doc| doc.status == ArtifactStatus::Pending) else {
+            WorkAction::Revise | WorkAction::Approve => {
+                let Some(doc) = doc.filter(|doc| doc.is_plan()) else {
                     return;
                 };
                 if matches!(action, WorkAction::Revise) {
+                    if let Some(id) = doc.artifact_id {
+                        let value = self.composer_input.read(cx).value();
+                        let draft = value.strip_prefix("/plan ").unwrap_or(&value);
+                        let draft = draft
+                            .strip_prefix("@artifact:")
+                            .and_then(|s| s.split_once(' '))
+                            .map_or(draft, |(_, text)| text);
+                        let next = format!("/plan @artifact:{id}:{} {draft}", doc.revision);
+                        self.composer_input
+                            .update(cx, |s, cx| s.set_value(next, window, cx));
+                    }
                     self.follow_output = true;
                     self.timeline_scroll.scroll_to_bottom();
                     self.composer_input.focus_handle(cx).focus(window, cx);
@@ -84,8 +172,10 @@ impl TukaApp {
                         return;
                     }
                     let Some(ticket) = doc.ticket else { return };
-                    let approve = matches!(action, WorkAction::Approve);
-                    let (message, has_note) = if approve {
+                    if doc.status != ArtifactStatus::Pending {
+                        return;
+                    }
+                    let (message, has_note) = {
                         let draft = self.composer_input.read(cx).value();
                         let note = draft.trim();
                         if note.is_empty() {
@@ -93,8 +183,6 @@ impl TukaApp {
                         } else {
                             (format!("/approve {ticket} {note}"), true)
                         }
-                    } else {
-                        (format!("/keep {ticket}"), false)
                     };
                     if has_note {
                         self.composer_input
@@ -145,11 +233,6 @@ impl TukaApp {
                     on_action,
                 )
                 .secondary(),
-            )
-            .child(
-                work_button(scope, key, "keep", "仅保留", WorkAction::Keep, on_action)
-                    .ghost()
-                    .disabled(disabled),
             )
     }
 
@@ -310,6 +393,67 @@ impl TukaApp {
                                 )
                                 .ghost(),
                             )
+                            .when(doc.file_path.is_some(), |row| {
+                                row.child(
+                                    work_button(
+                                        scope,
+                                        &doc.key,
+                                        "path",
+                                        "复制文件路径",
+                                        WorkAction::CopyPath,
+                                        on_action,
+                                    )
+                                    .ghost(),
+                                )
+                            })
+                            .when(doc.file_path.is_some(), |row| {
+                                row.child(
+                                    work_button(
+                                        scope,
+                                        &doc.key,
+                                        "reveal",
+                                        "定位文件",
+                                        WorkAction::Reveal,
+                                        on_action,
+                                    )
+                                    .ghost(),
+                                )
+                            })
+                            .when_some(doc.source, |row, source| {
+                                row.child(format!("导入自 {source}"))
+                            })
+                            .when(doc.unavailable, |row| {
+                                row.child("文件不可用").child(
+                                    work_button(
+                                        scope,
+                                        &doc.key,
+                                        "restore",
+                                        "恢复副本并复制路径",
+                                        WorkAction::Restore,
+                                        on_action,
+                                    )
+                                    .ghost(),
+                                )
+                            })
+                            .when(
+                                doc.is_plan()
+                                    && doc.artifact_id.is_some()
+                                    && !doc.unavailable
+                                    && doc.status != ArtifactStatus::Pending,
+                                |row| {
+                                    row.child(
+                                        work_button(
+                                            scope,
+                                            &doc.key,
+                                            "revise",
+                                            "基于此版修订",
+                                            WorkAction::Revise,
+                                            on_action,
+                                        )
+                                        .ghost(),
+                                    )
+                                },
+                            )
                             .child(
                                 work_button(
                                     scope,
@@ -407,24 +551,19 @@ impl TukaApp {
                 cx,
             ));
         }
-        let mut panel = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .id("artifact-versions-scroll")
-                    .w_full()
-                    .flex_shrink_0()
-                    .max_h(px(120.))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border.opacity(0.75))
-                    .child(versions),
-            );
+        let mut panel = v_flex().w_full().min_w_0().flex_1().min_h_0().child(
+            div()
+                .id("artifact-versions-scroll")
+                .w_full()
+                .flex_shrink_0()
+                .max_h(px(120.))
+                .overflow_y_scroll()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border.opacity(0.75))
+                .child(versions),
+        );
         if let Some(doc) = doc {
             panel = panel.child(
                 v_flex()
@@ -438,17 +577,31 @@ impl TukaApp {
                     .border_color(theme.border.opacity(0.75))
                     .child(document_heading(scope, doc, cx))
                     .child(
-                        h_flex().child(
-                            work_button(
-                                scope,
-                                &doc.key,
-                                "copy",
-                                "复制 Markdown",
-                                WorkAction::Copy,
-                                on_action,
-                            )
-                            .ghost(),
-                        ),
+                        h_flex()
+                            .when(doc.file_path.is_some(), |row| {
+                                row.child(
+                                    work_button(
+                                        scope,
+                                        &doc.key,
+                                        "path",
+                                        "复制文件路径",
+                                        WorkAction::CopyPath,
+                                        on_action,
+                                    )
+                                    .ghost(),
+                                )
+                            })
+                            .child(
+                                work_button(
+                                    scope,
+                                    &doc.key,
+                                    "copy",
+                                    "复制 Markdown",
+                                    WorkAction::Copy,
+                                    on_action,
+                                )
+                                .ghost(),
+                            ),
                     ),
             );
         } else if let Some(items) = artifacts.todos {

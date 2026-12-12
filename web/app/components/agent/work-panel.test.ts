@@ -43,6 +43,7 @@ test("work history keeps plan revisions and only the last successful list per ta
             ? { error: "failed" }
             : {
                 work_id,
+                file_path: `/测试 files/v${revision}.md`,
                 revision,
                 approval: name === "write_artifact" ? approvalCommand(ticket, "") : "",
               },
@@ -68,6 +69,7 @@ test("work history keeps plan revisions and only the last successful list per ta
   );
   assert.equal(cards[1].approval, approvalCommand(ticket, ""));
   assert.equal(cards[2].latest, false);
+  assert.deepEqual(cards.slice(1, 3).map(c => c.path), ["/测试 files/v2.md", "/测试 files/v1.md"]);
   assert.equal(cards[1].status, "pending");
   assert.equal(cards[2].status, "history");
   const html = renderToStaticMarkup(createElement(AgentConversationTimeline, {

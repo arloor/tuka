@@ -2,6 +2,8 @@
 
 本文档说明如何在本机搭建和联调 `tuka` Monorepo 内的五个核心模块：`daemon`、`desktop`、`android`、`web` 与 `android-bff`。
 
+联调时在一个本机会话复制指定版本路径，到同一目标的新会话按路径读取；确认退出 Plan 不触发模型、旧路径不随修订改变。详见[会话工作产物](work-artifacts.md)。
+
 ---
 
 ## 1. 环境准备

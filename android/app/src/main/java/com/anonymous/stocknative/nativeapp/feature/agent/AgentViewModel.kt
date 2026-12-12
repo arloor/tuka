@@ -944,6 +944,15 @@ class AgentViewModel(
                                     }
                                 }
                             }
+                            "work_mode_changed" -> {
+                                val sid = payloadObj?.get("sessionId")?.jsonPrimitive?.contentOrNull ?: return@collect
+                                val element = payloadObj["event"] ?: return@collect
+                                val event = runCatching { json.decodeFromJsonElement<AgentEvent>(element) }.getOrNull() ?: return@collect
+                                _uiState.update { state ->
+                                    if (sid != state.activeSessionId || state.events.any { it.id == event.id }) state
+                                    else state.copy(events = state.events + event)
+                                }
+                            }
                             "session_title_updated" -> {
                                 val sid = payloadObj?.get("sessionId")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                                 val title = payloadObj?.get("title")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -2067,6 +2076,20 @@ class AgentViewModel(
 
     private var rollbackInProgress = false
     private var rollbackSessionId: String? = null
+
+    fun exitPlan(ticket: String, onError: () -> Unit) {
+        val current = _uiState.value
+        val id = current.activeSessionId ?: return
+        if (current.running) return
+        viewModelScope.launch {
+            runCatching { agentRepository.exitPlan(id, ticket) }.onSuccess { detail ->
+                val now = _uiState.value
+                if (now.activeTarget == current.activeTarget && now.activeSessionId == id && !now.running) {
+                    applySessionDetail(id, detail)
+                }
+            }.onFailure { onError() }
+        }
+    }
 
     fun rollbackTurn(event: AgentEvent, onResult: (Result<Unit>) -> Unit) {
         val state = _uiState.value

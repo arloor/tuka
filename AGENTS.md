@@ -137,3 +137,5 @@ Android 端到端真机/模拟器测试规范见 [`android/references/android-ap
   - **子进程 Worker 缓存键**：通过 `daemon/internal/agentworker` 隔离运行子代理（如 `browser_agent`、`computer_agent`）时，调用 `Model.GenerateContent` 必须携带子会话与 Agent 身份上下文（`Session()` / `Agent()`）或显式 `adkbridge.WithPromptCacheKey`，确保子代理多步循环稳定生成 `PromptCacheKey` 与 `session_id` 请求头。
 - **保持历史消息前缀不可变**：
   - 历史回放（`daemon/internal/model/adkbridge/history.go`）与多轮工具循环中不得回头改写已发送过的早期消息（含头部记忆快照事件）内容或顺序；需要释放上下文时走既定 Compaction 流程，而非逐轮微调历史前缀。
+- **系统提示词精简原则（留红线、砍微操）**：
+  - 编写或调整 `daemon/internal/agentapp/agent.go`、`daemon/internal/contextcompact/summarizer.go` 等系统提示词时，只声明硬边界（安全/授权/事实性/停止条件）与简洁的输出契约，**避免过程级微操与“补丁叠补丁”式反面禁令**，防止现代模型因字面严格遵循走进机械循环（详见 [`docs/architecture.md`](docs/architecture.md)）。

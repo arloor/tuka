@@ -48,6 +48,11 @@ pub enum ArtifactStatus {
 }
 
 pub struct WorkDocument<'a> {
+    pub file_path: Option<&'a str>,
+    pub file: Option<&'a str>,
+    pub artifact_id: Option<&'a str>,
+    pub unavailable: bool,
+    pub source: Option<&'a str>,
     pub key: String,
     pub kind: &'a str,
     pub title: &'a str,
@@ -77,6 +82,11 @@ impl<'a> WorkDocument<'a> {
             _ => None,
         };
         Some(Self {
+            file_path: result["file_path"].as_str(),
+            file: result["file"].as_str(),
+            artifact_id: result["artifact_id"].as_str(),
+            source: result["source"].as_str(),
+            unavailable: result["file_unavailable"].as_bool().unwrap_or(false),
             key: format!("{id}:{kind}:{revision}"),
             kind,
             revision,
@@ -423,6 +433,7 @@ pub struct SessionViewModel {
     pub workspace_roots: Vec<String>,
     pub turns: Vec<DisplayTurn>,
     seen_event_ids: HashSet<String>,
+    work_mode: Option<bool>,
     /// Maps `(invocation_id, call_id)` -> `(turn_index, tool_index)` for pairing tool results.
     tool_index: HashMap<(String, String), (usize, usize)>,
     /// Maps `response_id` -> index in `turns` of the active partial preview.
@@ -557,6 +568,9 @@ impl SessionViewModel {
 
     /// Replay the mode indicator. Authorization always belongs to the daemon.
     pub fn reviewing_plan(&self) -> bool {
+        if let Some(mode) = self.work_mode {
+            return mode;
+        }
         self.turns
             .iter()
             .rev()
@@ -572,12 +586,21 @@ impl SessionViewModel {
     pub fn work_artifacts(&self) -> WorkArtifacts<'_> {
         use ArtifactStatus::*;
         let mut artifacts = WorkArtifacts::default();
+        let mut by_id = HashMap::new();
         let mut latest_plan: Option<usize> = None;
         let mut latest_walkthrough: Option<usize> = None;
         let mut pending: Option<usize> = None;
         let mut reviewing = false;
         for turn in &self.turns {
             if turn.is_user() {
+                if let Some(WorkCommand::Approve { ticket, .. }) =
+                    WorkCommand::parse(&turn.user_text)
+                    && let Some(doc) = artifacts.documents.iter_mut().find(|d| {
+                        d.artifact_id.is_some() && d.ticket == Some(ticket) && d.status == Pending
+                    })
+                {
+                    doc.status = Approved;
+                }
                 let pending_ticket = pending.and_then(|index| artifacts.documents[index].ticket);
                 let status = match WorkCommand::parse(&turn.user_text) {
                     Some(WorkCommand::Plan(_)) => {
@@ -600,7 +623,9 @@ impl SessionViewModel {
                 if let Some(status) = status
                     && let Some(index) = pending.take()
                 {
-                    artifacts.documents[index].status = status;
+                    if status != Historical || artifacts.documents[index].artifact_id.is_none() {
+                        artifacts.documents[index].status = status;
+                    }
                 }
             }
             for call in &turn.tool_calls {
@@ -627,7 +652,11 @@ impl SessionViewModel {
                 } else {
                     &mut latest_walkthrough
                 };
-                if let Some(previous) = latest.replace(index) {
+                if let Some(previous) = if let Some(id) = doc.artifact_id {
+                    by_id.insert(id, index)
+                } else {
+                    latest.replace(index)
+                } {
                     artifacts.documents[previous].status = Historical;
                 }
                 artifacts.documents.push(doc);
@@ -732,6 +761,21 @@ impl SessionViewModel {
             }
         }
 
+        if event.author == "system"
+            && let Some(mode) = event.parts.iter().find(|p| p.part_type == "work_mode")
+        {
+            self.work_mode = Some(mode.status == "plan");
+            self.bump_revision();
+            return;
+        }
+        if event.author == "user"
+            && event
+                .parts
+                .iter()
+                .any(|p| p.part_type == "text" && WorkCommand::parse(&p.text).is_some())
+        {
+            self.work_mode = None;
+        }
         // Stream retry reset: remove ONLY the partial preview with the same responseId.
         if event.reset && event.partial {
             if !event.response_id.is_empty() {
@@ -1539,7 +1583,7 @@ mod tests {
         let doc = |rev, kind, ticket: Option<&str>| {
             let id = format!("{kind}-{rev}");
             let args = json!({"type":kind,"title":"Title","content":"# Full Markdown"});
-            let mut result = json!({"work_id":"w","revision":rev});
+            let mut result = json!({"work_id":"w","revision":rev,"file_path":format!("/测试 files/v{rev}.md")});
             if let Some(ticket) = ticket {
                 result["approval"] = json!(format!("/approve {ticket}"));
             }
@@ -1575,6 +1619,12 @@ mod tests {
         vm.apply_event(&doc(1, "implementation_plan", Some(first)));
         assert_eq!(vm.work_artifacts().pending().unwrap().ticket, Some(first));
 
+        assert_eq!(vm.work_artifacts().pending().unwrap().file_path, Some("/测试 files/v1.md"));
+        let mut exited = SessionViewModel::new("exit");
+        exited.apply_event(&user("start", "/plan task"));
+        exited.apply_event(&make_event("mode", "mode", "mode", "system", false, false,
+            vec![EventPart { part_type: "work_mode".into(), status: "auto".into(), ..text_part("") }]));
+        assert!(!exited.reviewing_plan());
         vm.apply_event(&user("feedback", "Revise the verification steps"));
         assert!(vm.work_artifacts().pending().is_some());
         vm.apply_event(&doc(2, "implementation_plan", Some(second)));

@@ -270,7 +270,6 @@ func TestBuildInstructionHeadlessOmitsBrowserAndComputerAgents(t *testing.T) {
 		"云端无头",
 		"ask_user",
 		"shell",
-		"当前为云端无头模式",
 		"禁止对用户主目录",
 	} {
 		if !strings.Contains(headless, expected) {

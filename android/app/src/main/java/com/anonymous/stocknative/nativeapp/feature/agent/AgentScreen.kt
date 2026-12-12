@@ -338,7 +338,7 @@ fun AgentDrawerSheetContent(
             onDismissRequest = { deleteTarget = null },
             title = { Text("删除这段对话？") },
             text = {
-                Text("「${target.title.ifBlank { EMPTY_SESSION_TITLE }}」及其中的所有消息都将被永久删除，此操作无法撤销。")
+                Text("「${target.title.ifBlank { EMPTY_SESSION_TITLE }}」及其中的所有消息都将被永久删除，已保存的 Artifact 文件仍保留。")
             },
             confirmButton = {
                 TextButton(
@@ -530,6 +530,7 @@ fun AgentScreen(
         onSend = viewModel::send,
         onStop = viewModel::stopGeneration,
         onRollback = viewModel::rollbackTurn,
+        onExitPlan = viewModel::exitPlan,
         onDismissError = viewModel::dismissStreamError,
         onSelectModel = viewModel::selectModel,
         onSelectProject = viewModel::selectProject,
@@ -1156,6 +1157,7 @@ private fun AgentChatContent(
     onConsumePendingPrompt: () -> Unit,
     onSend: (String) -> Boolean,
     onStop: () -> Unit,
+    onExitPlan: (String, () -> Unit) -> Unit,
     onRollback: (AgentEvent, (Result<Unit>) -> Unit) -> Unit,
     onDismissError: () -> Unit,
     onSelectModel: (String) -> Unit,
@@ -1242,18 +1244,18 @@ private fun AgentChatContent(
     val usedAttachmentSlots = uiState.pendingImages.size + uiState.pendingFiles.size + uiState.imageUploadsInProgress
     val reviewEnabled = !uiState.running && usedAttachmentSlots == 0 && uiState.pendingQuestion == null &&
         !uiState.conversationLoading && !uiState.targetOfflineOrAuthError
-    val approvePlan: () -> Unit = {
-        val ticket = pendingPlan?.ticket
+    val approvePlan: (WorkCard) -> Unit = { card ->
+        val ticket = card.ticket
         if (reviewEnabled && ticket != null && onSend(approvalCommand(ticket, inputState.text.toString()))) {
             inputState.clearText()
             workSheetKey = null
         }
     }
-    val keepPlan: () -> Unit = {
-        val ticket = pendingPlan?.ticket
-        if (reviewEnabled && ticket != null && onSend("/keep $ticket")) workSheetKey = null
-    }
-    val revisePlan: () -> Unit = {
+    val revisePlan: (WorkCard) -> Unit = { card ->
+        if (card.artifactId.isNotEmpty()) {
+            val draft = inputState.text.toString().replaceFirst(Regex("^/plan (?:@artifact:[^ ]+ )?"), "")
+            inputState.setTextAndPlaceCursorAtEnd("/plan @artifact:${card.artifactId}:${card.revision} $draft")
+        }
         if (workSheetKey != null) {
             workSheetKey = null
             focusAfterWorkSheet = true
@@ -1683,7 +1685,9 @@ private fun AgentChatContent(
                                                         },
                                                         actions = {
                                                             if (card.status == WorkStatus.Pending) {
-                                                                WorkReviewButtons(reviewEnabled, input.isNotBlank(), approvePlan, keepPlan, "提出修改", revisePlan)
+                                                                WorkReviewButtons(reviewEnabled, input.isNotBlank(), { approvePlan(card) }, "提出修改", { revisePlan(card) })
+                                    } else if (card.kind == "implementation_plan" && card.artifactId.isNotBlank() && !card.unavailable) {
+                                        TextButton(onClick = { revisePlan(card) }) { Text("基于此版修订") }
                                                             }
                                                         },
                                                     )
@@ -1889,11 +1893,12 @@ private fun AgentChatContent(
             !uiState.targetOfflineOrAuthError
         val planModeRequested = remember(uiState.events) {
             uiState.events.asReversed().firstNotNullOfOrNull { event ->
-                if (event.isUser) parseWorkCommand(event.text)?.kind else null
-            } == WorkCommandKind.Plan
+                if (event.author == "system") event.parts.firstOrNull { it.type == "work_mode" }?.let { it.status == "plan" }
+                else if (event.isUser) parseWorkCommand(event.text)?.let { it.kind == WorkCommandKind.Plan } else null
+            } == true
         }
-        val reviewing = pendingPlan != null || planModeRequested
-        if (pendingPlan != null) {
+        val reviewing = planModeRequested
+        if (reviewing && pendingPlan != null) {
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp)
                     .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp))
@@ -1907,15 +1912,17 @@ private fun AgentChatContent(
                     overflow = TextOverflow.Ellipsis,
                 )
                 WorkReviewButtons(
-                    reviewEnabled, input.isNotBlank(), approvePlan, keepPlan, "查看方案",
+                    reviewEnabled, input.isNotBlank(), { approvePlan(pendingPlan) }, "查看方案",
                     { workSheetKey = pendingPlan.key },
                 )
             }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             val plan = reviewing || input.startsWith("/plan ")
-            TextButton(enabled = !reviewing, onClick = {
-                inputState.setTextAndPlaceCursorAtEnd(if (plan) input.drop(6).toString() else "/plan $input")
+            TextButton(enabled = !uiState.running && !uiState.conversationLoading, onClick = {
+                if (reviewing) onExitPlan(pendingPlan?.ticket.orEmpty()) {
+                    Toast.makeText(context, "切换模式失败，请刷新会话或升级服务端", Toast.LENGTH_SHORT).show()
+                } else inputState.setTextAndPlaceCursorAtEnd(if (plan) input.drop(6).toString() else "/plan $input")
             }) { Text(if (plan) "Plan" else "Auto") }
             val summaryCard = latestTodos ?: cards.firstOrNull()
             if (summaryCard != null) {
@@ -1945,7 +1952,9 @@ private fun AgentChatContent(
                                 },
                                 actions = {
                                     if (card.status == WorkStatus.Pending) {
-                                        WorkReviewButtons(reviewEnabled, input.isNotBlank(), approvePlan, keepPlan, "提出修改", revisePlan)
+                                        WorkReviewButtons(reviewEnabled, input.isNotBlank(), { approvePlan(card) }, "提出修改", { revisePlan(card) })
+                                    } else if (card.kind == "implementation_plan" && card.artifactId.isNotBlank() && !card.unavailable) {
+                                        TextButton(onClick = { revisePlan(card) }) { Text("基于此版修订") }
                                     }
                                 },
                             )
@@ -2042,7 +2051,7 @@ private fun AgentChatContent(
                         if (input.isEmpty()) {
                             Text(
                                 text = when {
-                                    pendingPlan != null -> "输入修改意见（仅修订方案，不修改代码），或点击上方批准执行…"
+                                    reviewing && pendingPlan != null -> "输入修改意见（仅修订方案，不修改代码），或点击上方批准执行…"
                                     supportsFiles -> "输入消息，或添加附件"
                                     supportsImages -> "输入消息，或添加图片"
                                     else -> "输入消息"

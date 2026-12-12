@@ -26,12 +26,14 @@ class AgentTimelineTest {
                 }),
                 AgentPart(type = "tool_result", name = "write_artifact", callId = "$revision", result = buildJsonObject {
                     put("work_id", JsonPrimitive("work"))
+                    put("file_path", JsonPrimitive("/测试 files/v$revision.md"))
                     put("revision", JsonPrimitive(revision))
                     put("approval", JsonPrimitive(ticket))
                 }),
             ))
         }
         val cards = workCards(events, buildToolExecutionIndex(events))
+        assertEquals(listOf("/测试 files/v2.md", "/测试 files/v1.md"), cards.map { it.path })
         assertEquals(listOf("plan 2", "plan 1"), cards.map { it.markdown })
         assertEquals(listOf(ticket, null), cards.map { it.approval })
         assertEquals(listOf(WorkStatus.Pending, WorkStatus.Historical), cards.map { it.status })

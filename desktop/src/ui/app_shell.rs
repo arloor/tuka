@@ -2677,6 +2677,14 @@ impl TukaApp {
                             this.refresh_sessions_if_visible(cx);
                             changed = true;
                         }
+                        "work_mode_changed" => {
+                            if evt.payload["sessionId"].as_str() == Some(this.current_vm.session_id.as_str())
+                                && let Ok(event) = serde_json::from_value(evt.payload["event"].clone())
+                            {
+                                this.current_vm.apply_event(&event);
+                                changed = true;
+                            }
+                        }
                         "session_title_updated" => {
                             if let (Some(sid), Some(title)) = (
                                 evt.payload.get("sessionId").and_then(|v| v.as_str()),
@@ -7041,7 +7049,7 @@ impl TukaApp {
             _ => "确认删除？".to_string(),
         };
         let description = match &target {
-            DeleteTarget::Session(_) => "任务和其中的执行记录将被删除，无法恢复。",
+            DeleteTarget::Session(_) => "任务和执行记录将被删除，已保存的 Artifact 文件仍保留。",
             DeleteTarget::Project(_) => {
                 "此项目将从项目列表中移除，本地代码文件不受影响；已有历史对话会保留目录快照。"
             }
@@ -11365,8 +11373,8 @@ impl TukaApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let artifacts = self.current_vm.work_artifacts();
-        let pending_plan = artifacts.pending();
-        let reviewing_plan = pending_plan.is_some() || self.current_vm.reviewing_plan();
+        let reviewing_plan = self.current_vm.reviewing_plan();
+        let pending_plan = artifacts.pending().filter(|_| reviewing_plan);
         let placeholder = if pending_plan.is_some() {
             "输入修改意见（发送后仅修订方案），或点击上方「批准并执行」…"
         } else {
@@ -12603,7 +12611,7 @@ impl TukaApp {
                                 Button::new("work-mode")
                                     .small()
                                     .secondary()
-                                    .disabled(reviewing_plan)
+                                    .disabled(self.current_vm.running || self.session_loading)
                                     .label(if plan_prefix || reviewing_plan {
                                         "Plan"
                                     } else {
@@ -12611,6 +12619,10 @@ impl TukaApp {
                                     })
                                     .tooltip("切换自动执行 / 先制定方案")
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.current_vm.reviewing_plan() {
+                                            this.exit_plan(cx);
+                                            return;
+                                        }
                                         let value = this.composer_input.read(cx).value();
                                         let draft = value.strip_prefix("/plan ");
                                         let next = draft

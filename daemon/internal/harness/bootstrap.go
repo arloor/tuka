@@ -115,6 +115,10 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = filepath.Dir(databasePath)
 	}
+	workDataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return app, err
+	}
 	workspaceDir := cfg.Isolation.WorkspaceDir
 	mediaDir := strings.TrimSpace(cfg.Isolation.MediaDir)
 	if mediaDir == "" {
@@ -460,6 +464,15 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 				providerTools = append(providerTools, candidate)
 			}
 		}
+		// Hosted tools bypass BeforeTool. Route them through a fixed local function
+		// for every mode, so Plan can deny them without mutating the prompt prefix.
+		if len(stack.LLM.HostedTools) > 0 {
+			if stack.WebSearchModel == "" {
+				stack.WebSearchModel = provider
+				stack.SearchLLM.HostedTools = stack.LLM.HostedTools
+			}
+			stack.LLM.HostedTools = nil
+		}
 		if stack.WebSearchModel != "" {
 			if searchStack, ok := modelStacks[stack.WebSearchModel]; ok {
 				searchTool, searchErr := webtools.NewModelSearchTool(searchStack.SearchLLM)
@@ -617,6 +630,9 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 			if t != nil {
 				toolName = t.Name()
 			}
+			if toolName == "write_artifact" || toolName == "update_todos" {
+				return nil, nil
+			} // publish only the committed ADK event
 			var resultPayload any
 			if toolErr != nil {
 				resultPayload = map[string]any{"error": toolErr.Error()}
@@ -917,6 +933,7 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 		Images:             imageFetcher,
 		Version:            cfg.Version,
 		Headless:           cfg.Headless,
+		WorkDataDir:        workDataDir,
 		IdleCompaction:     app.idleCompactor,
 		OpenAIOAuth:        openAIOAuthMgr,
 		OpenAIOAuthActive:  openAIOAuthActive,

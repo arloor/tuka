@@ -588,6 +588,22 @@ class AgentRepository(
         Unit
     }
 
+    suspend fun exitPlan(sessionId: String, ticket: String): SessionDetailResponse =
+        withContext(Dispatchers.IO) {
+            val target = requireTarget()
+            val payload = buildJsonObject { put("mode", "auto"); put("ticket", ticket) }.toString()
+            val url = "${target.baseUrl}/api/chat/sessions".toHttpUrl().newBuilder()
+                .addPathSegment(sessionId)
+                .addPathSegment("work-mode")
+                .build()
+            val request = Request.Builder()
+                .url(url)
+                .withTukaAuth(target)
+                .patch(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            json.decodeFromString<SessionDetailResponse>(execute(request))
+        }
+
     suspend fun rollbackSession(sessionId: String, eventId: String): SessionDetailResponse =
         withContext(Dispatchers.IO) {
             val target = requireTarget()

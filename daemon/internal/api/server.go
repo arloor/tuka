@@ -37,7 +37,6 @@ import (
 	"github.com/arloor/tuka/daemon/internal/sessioncatalog"
 	"github.com/arloor/tuka/daemon/internal/telemetry"
 	"github.com/arloor/tuka/daemon/internal/usermemory"
-	"github.com/arloor/tuka/daemon/internal/work"
 	"github.com/arloor/tuka/daemon/internal/workspace"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/model"
@@ -88,6 +87,7 @@ type Config struct {
 	// /api/chat/models. Empty falls back to sorted Runtimes keys.
 	Models         []string
 	DefaultModel   string
+	WorkDataDir    string
 	Sessions       session.Service
 	SessionCatalog interface {
 		List(context.Context, sessioncatalog.Query) (sessioncatalog.Page, error)
@@ -572,6 +572,8 @@ func NewServer(cfg Config) (*Server, error) {
 	mux.HandleFunc("POST /api/computer/tasks", server.computerTask)
 	mux.HandleFunc("POST /api/browser/tasks", server.browserTask)
 	mux.HandleFunc("GET /api/chat/control-runs", server.controlRuns)
+	mux.HandleFunc("POST /api/chat/sessions/{sessionID}/artifacts/restore", server.restoreArtifact)
+	mux.HandleFunc("PATCH /api/chat/sessions/{sessionID}/work-mode", server.changeWorkMode)
 	mux.HandleFunc("POST /api/chat/sessions/{sessionID}/rollback", server.rollbackSession)
 	mux.HandleFunc("GET /api/chat/image_proxy", server.proxyImage)
 	mux.HandleFunc("GET /api/chat/feishu/status", server.getFeishuStatus)
@@ -960,6 +962,8 @@ func (s *Server) getSession(w http.ResponseWriter, request *http.Request) {
 	projectionStarted := time.Now()
 	projection := s.projector()
 	projection.restoreHostedSearches = true
+	files := s.workFiles(request.Context(), userID)
+	catalog := files.Catalog(stored)
 	storedEvents = stored.Events().Len()
 	events := make([]EventView, 0, storedEvents)
 	for event := range stored.Events().All() {
@@ -967,6 +971,12 @@ func (s *Server) getSession(w http.ResponseWriter, request *http.Request) {
 			continue
 		}
 		view := projection.project(event)
+		projectWork(files, event, &view)
+		for j, p := range view.Parts {
+			if raw, ok := p.Result.(map[string]any); ok && p.Type == "tool_result" && p.Name == "write_artifact" {
+				view.Parts[j].Result = catalog.ProjectLegacy(files, event.ID, p.CallID, raw)
+			}
+		}
 		if len(view.Parts) > 0 || view.Error != nil || view.Usage != nil {
 			events = append(events, view)
 		}
@@ -1069,6 +1079,18 @@ func (s *Server) getRunEvents(w http.ResponseWriter, request *http.Request) {
 		cursor = parsed
 	}
 	events, nextCursor, running := s.runs.eventsAfter(userID, sessionID, cursor)
+	if AuthScopeFromContext(request.Context()) == ScopeRemoteClient {
+		for i, v := range events {
+			events[i].Parts = slices.Clone(v.Parts)
+			for j, p := range v.Parts {
+				if raw, ok := p.Result.(map[string]any); ok && p.Name == "write_artifact" {
+					copy := maps.Clone(raw)
+					delete(copy, "file_path")
+					events[i].Parts[j].Result = copy
+				}
+			}
+		}
+	}
 	running = running || s.sessionRunning(userID, sessionID)
 	if !running {
 		if _, err := s.storedSession(request.Context(), userID, sessionID); err != nil {
@@ -1185,9 +1207,17 @@ func (s *Server) deleteSession(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer release()
-	if _, err := s.storedSession(request.Context(), userID, sessionID); err != nil {
-		s.writeSessionLookupError(w, "delete session lookup", err)
+	stored, lookupErr := s.storedSession(request.Context(), userID, sessionID)
+	if lookupErr != nil {
+		s.writeSessionLookupError(w, "delete session lookup", lookupErr)
 		return
+	}
+	files := s.workFiles(request.Context(), userID)
+	_ = files.Catalog(stored)
+	for event := range stored.Events().All() {
+		if err := files.Confirm(event); err != nil {
+			s.cfg.Logger.Warn("artifact unavailable before chat deletion", "event", event.ID)
+		}
 	}
 	var err error
 	if s.cfg.Memories != nil && usermemory.Eligible(userID) {
@@ -1244,6 +1274,7 @@ func (s *Server) ObserveExternalRun(userID, sessionID string, cancel context.Can
 			return
 		}
 		view := projection.project(event)
+		projectWork(s.workFiles(WithAuthScope(context.Background(), ScopeRemoteClient), userID), event, &view)
 		if len(view.Parts) == 0 && view.Error == nil && view.Usage == nil && !view.Reset {
 			return
 		}
@@ -1502,6 +1533,38 @@ func (s *Server) runSSE(w http.ResponseWriter, request *http.Request) {
 		}
 		existingSession = stored
 	}
+	if fields := strings.Fields(message); len(fields) > 0 && fields[0] == "/keep" {
+		if isNew || len(fields) > 2 || len(input.Images)+len(input.Files) > 0 {
+			writeError(w, 400, "invalid_work_command", "无效的退出请求")
+			return
+		}
+		ticket := ""
+		if len(fields) == 2 {
+			ticket = fields[1]
+		}
+		delta, err := s.workFiles(request.Context(), userID).ChangeMode(existingSession, "auto", ticket)
+		if err != nil {
+			writeError(w, 409, "invalid_work_command", err.Error())
+			return
+		}
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			writeError(w, 500, "stream_error", "无法发送事件")
+			return
+		}
+		view, err := s.persistMode(request.Context(), existingSession, "auto", delta)
+		if err != nil {
+			s.internalError(w, "exit plan", err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		stream := &sseStreamWriter{w: w, flusher: flusher, timeout: s.cfg.SSEWriteTimeout}
+		defer stream.close()
+		_ = stream.writeEvent("session", map[string]any{"sessionId": sessionID})
+		_ = stream.writeEvent("event", view)
+		_ = stream.writeFinalEvent("done", map[string]any{"sessionId": sessionID, "status": "completed"})
+		return
+	}
 	projectID := strings.TrimSpace(input.ProjectID)
 	roots := []string{s.cfg.WorkspaceDir}
 	if isNew && projectID != "" {
@@ -1702,7 +1765,7 @@ func (s *Server) runSSE(w http.ResponseWriter, request *http.Request) {
 	if existingSession != nil {
 		title = sessionSummary(existingSession).Title
 	}
-	runContext, workDelta, workErr := work.Begin(runContext, existingSession, message)
+	runContext, workDelta, workErr := s.workFiles(request.Context(), userID).Begin(runContext, existingSession, message)
 	if workErr != nil {
 		writeError(w, 400, "invalid_work_command", workErr.Error())
 		return
@@ -1899,6 +1962,7 @@ func (s *Server) runSSE(w http.ResponseWriter, request *http.Request) {
 				continue
 			}
 			view := projection.project(event)
+			projectWork(s.workFiles(request.Context(), userID), event, &view)
 			if len(view.Parts) == 0 && view.Error == nil && view.Usage == nil && !view.Reset {
 				continue
 			}

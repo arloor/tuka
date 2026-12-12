@@ -68,6 +68,10 @@ internal data class WorkCard(
     val markdown: String,
     val status: WorkStatus,
     val ticket: String? = null,
+    val artifactId: String = "",
+    val path: String = "",
+    val unavailable: Boolean = false,
+    val source: String = "",
 ) {
     val approval: String? get() = ticket?.takeIf { status == WorkStatus.Pending }?.let { approvalCommand(it, "") }
     val defaultExpanded: Boolean get() = status == WorkStatus.Pending ||
@@ -151,20 +155,25 @@ internal fun workCards(events: List<AgentEvent>, index: ToolExecutionIndex): Lis
         val ticket = parseWorkCommand(saved.field("approval"))
             ?.takeIf { kind == "implementation_plan" && it.kind == WorkCommandKind.Approve && it.body.isEmpty() }
             ?.ticket
-        val latest = seen.add(kind)
+        val artifactId = saved.field("artifact_id")
+        val latest = seen.add(artifactId.ifBlank { kind })
         val close = if (latest && ticket != null) commands.firstOrNull { (eventIndex, command) ->
             eventIndex > (execution.resultLocation ?: location).eventIndex &&
                 (command.kind == WorkCommandKind.Plan || command.ticket == ticket ||
                     (command.kind == WorkCommandKind.Keep && command.ticket == null))
         }?.second else null
         val status = when {
-            !latest || close?.kind == WorkCommandKind.Plan -> WorkStatus.Historical
+            !latest -> WorkStatus.Historical
+            artifactId.isNotBlank() && ticket != null && events.drop((execution.resultLocation ?: location).eventIndex + 1).any {
+                it.isUser && parseWorkCommand(it.text)?.let { cmd -> cmd.kind == WorkCommandKind.Approve && cmd.ticket == ticket } == true
+            } -> WorkStatus.Approved
+            artifactId.isBlank() && close?.kind == WorkCommandKind.Plan -> WorkStatus.Historical
             close?.kind == WorkCommandKind.Approve -> WorkStatus.Approved
             close?.kind == WorkCommandKind.Keep -> WorkStatus.Kept
             ticket != null -> WorkStatus.Pending
             else -> WorkStatus.Current
         }
-        WorkCard("$id:$kind:$revision", location, kind, title, "$label · $title", revision, args.field("content"), status, ticket)
+        WorkCard("$id:$kind:$revision", location, kind, title, "$label · $title", revision, args.field("content"), status, ticket, artifactId, saved.field("file_path"), saved.field("file_unavailable") == "true", saved.field("source"))
     }
 }
 
@@ -187,14 +196,12 @@ internal fun WorkReviewButtons(
     enabled: Boolean,
     hasDraft: Boolean,
     approve: () -> Unit,
-    keep: () -> Unit,
     secondaryLabel: String,
     secondaryAction: () -> Unit,
 ) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Button(enabled = enabled, onClick = approve) { Text(if (hasDraft) "附注并批准" else "批准并执行") }
         TextButton(onClick = secondaryAction) { Text(secondaryLabel) }
-        TextButton(enabled = enabled, onClick = keep) { Text("仅保留") }
     }
 }
 
@@ -218,11 +225,21 @@ internal fun WorkDocument(
             if (card.kind != "todos") {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     WorkBadge("v${card.revision}")
+                    if (card.source.isNotBlank()) WorkBadge("导入自 ${card.source}")
                     WorkBadge(card.status.label, card.status == WorkStatus.Pending || card.status == WorkStatus.Approved)
                 }
             }
             FlowRow {
                 TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "折叠" else "展开") }
+                if (card.unavailable) Text("文件不可用")
+                if (card.path.isNotBlank()) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    TextButton(onClick = {
+                        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Tuka", card.path))
+                        android.widget.Toast.makeText(context, "已复制服务端路径，请在同一目标使用", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("复制服务端路径") }
+                }
                 if (onOpen != null) TextButton(onClick = onOpen) { Text("弹窗细看") }
             }
             if (expanded) body()

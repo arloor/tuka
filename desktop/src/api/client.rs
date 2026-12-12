@@ -550,6 +550,37 @@ impl ApiClient {
         Ok(())
     }
 
+    pub async fn restore_artifact(&self, sid: &str, id: &str, file: &str, content: &str) -> Result<String> {
+        let path = format!("/api/chat/sessions/{}/artifacts/restore", url_encode(sid));
+        let resp = self.request(Method::POST, &path)
+            .json(&json!({"id":id,"file":file,"content":content})).send().await?;
+        let data: Value = Self::check_json(resp, None).await?;
+        data["file_path"].as_str().map(str::to_owned).ok_or_else(|| anyhow!("缺少恢复路径"))
+    }
+
+    pub async fn change_work_mode(
+        &self,
+        id: &str,
+        mode: &str,
+        ticket: &str,
+    ) -> Result<SessionDetailResponse> {
+        let resp = self
+            .request(
+                Method::PATCH,
+                &format!("/api/chat/sessions/{}/work-mode", url_encode(id)),
+            )
+            .json(&json!({"mode":mode,"ticket":ticket}))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Err(anyhow!(
+                "切换模式失败，请刷新会话或升级服务端：{}",
+                resp.status()
+            ));
+        }
+        Ok(resp.json().await?)
+    }
+
     pub async fn rollback_session(&self, session_id: &str, event_id: &str) -> Result<()> {
         let resp = self
             .request(
