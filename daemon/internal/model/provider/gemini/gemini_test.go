@@ -413,7 +413,7 @@ func TestHostedWebSearchGroundingCitations(t *testing.T) {
 							"uri":   "https://weather.example/beijing",
 							"title": "北京天气预报",
 						},
-					}},
+					}, map[string]any{"web": map[string]any{"uri": "https://weather.example/extra", "title": "Extra"}}},
 					"groundingSupports": []any{map[string]any{
 						"segment": map[string]any{
 							"startIndex": 0,
@@ -458,6 +458,9 @@ func TestHostedWebSearchGroundingCitations(t *testing.T) {
 			hostedSeen = true
 		}
 		if ev.Type == tukemodel.EventResponseDone {
+			if len(ev.SearchSources) != 2 || ev.SearchSources[1].Title != "Extra" {
+				t.Fatalf("sources=%v", ev.SearchSources)
+			}
 			citations = ev.Citations
 		}
 	}

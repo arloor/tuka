@@ -137,7 +137,7 @@ func TestResponsesRequestUsesRoleSpecificTextTypesAndDecodesStream(t *testing.T)
 			t.Errorf("reasoning = %#v", reasoning)
 		}
 		include := wire["include"].([]any)
-		if len(include) != 1 || include[0] != "reasoning.encrypted_content" {
+		if len(include) != 2 || include[0] != "reasoning.encrypted_content" || include[1] != "web_search_call.action.sources" {
 			t.Errorf("include = %#v", include)
 		}
 
@@ -329,8 +329,14 @@ func TestResponsesRequestUsesRoleSpecificTextTypesAndDecodesStream(t *testing.T)
 }
 
 func TestResponsesAcceptsAndReplaysHostedWebSearchCall(t *testing.T) {
-	webSearchItem := json.RawMessage(`{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"current market news"}}`)
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	webSearchItem := json.RawMessage(`{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"current market news","sources":[{"type":"url","url":"https://example.com/extra"}]}}`)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Include []string `json:"include"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.Join(req.Include, ",") != "reasoning.encrypted_content,web_search_call.action.sources" {
+			t.Errorf("include=%v err=%v", req.Include, err)
+		}
 		writer.Header().Set("Content-Type", "text/event-stream")
 		emitSSE(t, writer, "response.created", map[string]any{
 			"response": map[string]any{"id": "resp_search", "model": "gpt-5.6-test"},
@@ -388,7 +394,7 @@ func TestResponsesAcceptsAndReplaysHostedWebSearchCall(t *testing.T) {
 	})
 	stream, err := backend.Stream(context.Background(), tukemodel.Request{
 		Model: "gpt-5.6-test", Messages: []tukemodel.Message{{Role: "user", Content: "search"}},
-		HostedTools: []tukemodel.HostedToolDefinition{{Type: tukemodel.HostedToolWebSearch}},
+		Thinking: tukemodel.ThinkingRequest{PreserveItems: true}, HostedTools: []tukemodel.HostedToolDefinition{{Type: tukemodel.HostedToolWebSearch}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -417,6 +423,9 @@ func TestResponsesAcceptsAndReplaysHostedWebSearchCall(t *testing.T) {
 	if text != "Search-backed answer." || done == nil || len(done.OpaqueItems) != 1 ||
 		string(done.OpaqueItems[0]) != string(webSearchItem) {
 		t.Fatalf("text = %q, done = %#v", text, done)
+	}
+	if len(done.SearchSources) != 1 || done.SearchSources[0].URL != "https://example.com/extra" {
+		t.Fatalf("sources=%v", done.SearchSources)
 	}
 	if len(done.Citations) != 1 || done.Citations[0].StartIndex != 0 || done.Citations[0].EndIndex != 6 ||
 		done.Citations[0].Title != "Example" || done.Citations[0].URL != "https://example.com/source" {

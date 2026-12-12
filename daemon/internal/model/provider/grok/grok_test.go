@@ -178,7 +178,8 @@ func TestResponsesManualReplayHostedSearchesAndVision(t *testing.T) {
 			"action": map[string]any{"type": "search", "query": "latest information"},
 		}
 		xSearchItem := map[string]any{
-			"id": "xs_1", "call_id": "xs_call-1", "name": "x_keyword_search",
+			"results": []any{map[string]any{"url": "https://x.com/i/status/42"}},
+			"id":      "xs_1", "call_id": "xs_call-1", "name": "x_keyword_search",
 			"type": "custom_tool_call", "status": "completed", "input": `{"query":"latest posts"}`,
 		}
 		codeItem := map[string]any{
@@ -196,6 +197,7 @@ func TestResponsesManualReplayHostedSearchesAndVision(t *testing.T) {
 		emitGrokSSE(t, writer, "response.completed", map[string]any{
 			"response": map[string]any{
 				"id": fmt.Sprintf("resp_%d", call), "model": "grok-4.6-build", "status": "completed",
+				"citations": []string{"https://example.org/extra"},
 				"output": []any{
 					reasoningItem, searchItem, xSearchItem, visualItems[0], visualItems[1], visualItems[2], codeItem,
 					map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": "搜索完成。", "annotations": []any{}}}},
@@ -256,6 +258,9 @@ func TestResponsesManualReplayHostedSearchesAndVision(t *testing.T) {
 					hostedStatuses[event.HostedTool.Name] = true
 				}
 			case tukemodel.EventResponseDone:
+				if len(event.SearchSources) != 2 || event.SearchSources[0].URL != "https://x.com/i/status/42" || event.SearchSources[1].URL != "https://example.org/extra" {
+					t.Fatalf("sources=%v", event.SearchSources)
+				}
 				replay, _ = json.Marshal(event.OpaqueItems)
 			}
 		}

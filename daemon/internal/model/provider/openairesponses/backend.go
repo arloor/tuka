@@ -686,6 +686,14 @@ func (b *Backend) toWireRequestContext(ctx context.Context, req tukemodel.Reques
 	if b.profile.SupportsEncryptedItems && !effectiveStore && req.Thinking.PreserveItems {
 		wire.Include = []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent}
 	}
+	if b.profile.ID == "openai" {
+		for _, tool := range req.HostedTools {
+			if tool.Type == tukemodel.HostedToolWebSearch {
+				wire.Include = append(wire.Include, responses.ResponseIncludableWebSearchCallActionSources)
+				break
+			}
+		}
+	}
 	return wire, nil
 }
 
@@ -1364,14 +1372,32 @@ func (b *Backend) decode(ctx context.Context, cancel context.CancelFunc, respons
 		isPatchCall := func(item responses.ResponseOutputItemUnion) bool {
 			return allowApplyPatch && item.Type == "custom_tool_call" && item.Name == codexApplyPatchName
 		}
+		var sources tukemodel.SearchSources
 		ranHostedTool := false
 		captureItem := func(index int, item responses.ResponseOutputItemUnion) (responses.ResponseOutputItemUnion, error) {
 			raw := json.RawMessage(item.RawJSON())
 			if item.Type == "" || !json.Valid(raw) {
 				return item, fmt.Errorf("invalid %s output item", provider)
 			}
-			_, isHostedCustomCall := hostedCustomToolName(item.Name, item.CallID)
+			customName, isHostedCustomCall := hostedCustomToolName(item.Name, item.CallID)
 			isHostedCustomCall = item.Type == "custom_tool_call" && isHostedCustomCall
+			if item.Type == "web_search_call" || item.Type == "x_search_call" || (isHostedCustomCall && customName == "x_search") {
+				// Compatible providers can return titles and results absent from the SDK union.
+				var search struct {
+					Action struct {
+						Sources []tukemodel.SearchSource `json:"sources"`
+					} `json:"action"`
+					Results []tukemodel.SearchSource `json:"results"`
+				}
+				sources.Add(item.Action.URL, "")
+				_ = json.Unmarshal(raw, &search)
+				for _, src := range search.Action.Sources {
+					sources.Add(src.URL, src.Title)
+				}
+				for _, src := range search.Results {
+					sources.Add(src.URL, src.Title)
+				}
+			}
 			switch item.Type {
 			case "message", "reasoning", "function_call", "compaction":
 			default:
@@ -1556,6 +1582,14 @@ func (b *Backend) decode(ctx context.Context, cancel context.CancelFunc, respons
 					return false
 				}
 			}
+			if field, ok := resp.JSON.ExtraFields["citations"]; ok {
+				var urls []string
+				if json.Unmarshal([]byte(field.Raw()), &urls) == nil {
+					for _, u := range urls {
+						sources.Add(u, "")
+					}
+				}
+			}
 			normalizedCitations, invalidCitations := citations.normalized(resp)
 			for range invalidCitations {
 				if !yield(tukemodel.StreamEvent{
@@ -1652,7 +1686,7 @@ func (b *Backend) decode(ctx context.Context, cancel context.CancelFunc, respons
 			return yield(tukemodel.StreamEvent{
 				Type: tukemodel.EventResponseDone, ResponseID: resp.ID, Model: string(resp.Model),
 				ModelVersion: string(resp.Model),
-				Finish:       &tukemodel.Finish{Reason: reason}, Citations: normalizedCitations,
+				Finish:       &tukemodel.Finish{Reason: reason}, Citations: normalizedCitations, SearchSources: sources,
 				PromptCacheDiagnostics: cacheDiagnostics,
 				OpaqueItems:            opaque, RawType: "response.completed",
 			}, nil)

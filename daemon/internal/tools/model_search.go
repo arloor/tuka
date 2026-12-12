@@ -8,6 +8,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/arloor/tuka/daemon/internal/contracts"
+	tukemodel "github.com/arloor/tuka/daemon/internal/model"
+	"github.com/arloor/tuka/daemon/internal/model/adkbridge"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"google.golang.org/adk/v2/agent"
@@ -24,13 +26,9 @@ type ModelSearchInput struct {
 	Query string `json:"query" jsonschema:"Web research question, including any date range or source constraints. Maximum 2000 Unicode characters."`
 }
 
-type ModelSearchSource struct {
-	URL string `json:"url"`
-}
-
 type ModelSearchOutput struct {
-	Summary string              `json:"summary"`
-	Sources []ModelSearchSource `json:"sources"`
+	Summary string                  `json:"summary"`
+	Sources tukemodel.SearchSources `json:"sources"`
 }
 
 // modelSearch uses an independently configured LLM with hosted web search.
@@ -85,8 +83,8 @@ func (s *modelSearch) Search(ctx context.Context, input ModelSearchInput) (outpu
 			MaxOutputTokens:   8192,
 		},
 	}
-	output.Sources = []ModelSearchSource{}
-	seen := map[string]bool{}
+	output.Sources = tukemodel.SearchSources{}
+
 	var summary strings.Builder
 	completed := false
 	for response, modelErr := range s.Model.GenerateContent(ctx, request, false) {
@@ -129,12 +127,17 @@ func (s *modelSearch) Search(ctx context.Context, input ModelSearchInput) (outpu
 		}
 		if response.CitationMetadata != nil {
 			for _, citation := range response.CitationMetadata.Citations {
-				if citation != nil && citation.URI != "" && !seen[citation.URI] {
-					seen[citation.URI] = true
-					output.Sources = append(output.Sources, ModelSearchSource{URL: citation.URI})
+				if citation != nil {
+					output.Sources.Add(citation.URI, citation.Title)
 				}
 			}
 		}
+		for _, src := range adkbridge.StoredSearchSources(response.Content) {
+			output.Sources.Add(src.URL, src.Title)
+		}
+	}
+	if len(output.Sources) > 0 {
+		output.Sources = output.Sources.Bounded()
 	}
 	output.Summary = strings.TrimSpace(summary.String())
 	if !completed || output.Summary == "" {

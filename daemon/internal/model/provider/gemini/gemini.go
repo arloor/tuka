@@ -865,6 +865,9 @@ func buildAssistantParts(msg tukemodel.Message) ([]*genai.Part, error) {
 	// msg.ToolCalls so ThoughtSignatures survive multi-turn tool loops intact.
 	replayed, replaySigsByCallID := decodeOpaqueParts(msg.RawItems)
 	if len(replayed) > 0 && toolCallsMatchParts(msg.ToolCalls, replayed) {
+		if msg.SourceNote != "" {
+			replayed = append(replayed, genai.NewPartFromText(msg.SourceNote))
+		}
 		return replayed, nil
 	}
 
@@ -1011,6 +1014,7 @@ func (b *Backend) runStream(
 		finishReason       string
 		hasToolCalls       bool
 		emittedSearch      bool
+		sources            tukemodel.SearchSources
 		groundingMetadata  *genai.GroundingMetadata
 		rawParts           partAccumulator
 	)
@@ -1081,6 +1085,11 @@ func (b *Backend) runStream(
 		}
 		if cand.GroundingMetadata != nil {
 			groundingMetadata = cand.GroundingMetadata
+			for _, chunk := range groundingMetadata.GroundingChunks {
+				if chunk != nil && chunk.Web != nil {
+					sources.Add(chunk.Web.URI, chunk.Web.Title)
+				}
+			}
 			if !emittedSearch && len(cand.GroundingMetadata.WebSearchQueries) > 0 {
 				emittedSearch = true
 				searchCallID := "google_search_0"
@@ -1249,8 +1258,8 @@ func (b *Backend) runStream(
 		Model:        responseModel,
 		ModelVersion: modelVersion,
 		Finish:       &tukemodel.Finish{Reason: finishReason},
-		Citations:    citations,
-		OpaqueItems:  opaqueItems,
+		Citations:    citations, SearchSources: sources,
+		OpaqueItems: opaqueItems,
 	}, nil)
 }
 

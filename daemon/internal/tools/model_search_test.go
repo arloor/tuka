@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestModelSearchResponsesRoundTrip(t *testing.T) {
 			"id": "resp_1", "status": "completed", "model": "grok-4.6",
 			"output": []any{
 				map[string]any{"id": "rs_1", "type": "reasoning", "encrypted_content": "private-continuation", "summary": []any{}},
-				map[string]any{"id": "ws_1", "type": "web_search_call", "status": "completed", "action": map[string]any{"type": "search", "query": "news"}},
+				map[string]any{"id": "ws_1", "type": "web_search_call", "status": "completed", "action": map[string]any{"type": "search", "query": "news", "sources": []any{map[string]any{"url": "http://public.example/article", "title": "Article"}, map[string]any{"url": "https://example.com"}, map[string]any{"url": "file:///invalid"}}}},
 				map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "status": "completed", "content": []any{
 					map[string]any{"type": "output_text", "text": "News [[1]](https://example.com)", "annotations": []any{
 						map[string]any{"type": "url_citation", "url": "https://example.com", "title": "1", "start_index": 5, "end_index": 30},
@@ -72,8 +73,25 @@ func TestModelSearchResponsesRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out.Summary != "News [[1]](https://example.com)" || len(out.Sources) != 1 || out.Sources[0].URL != "https://example.com" {
+		if out.Summary != "News [[1]](https://example.com)" || len(out.Sources) != 2 || out.Sources[1].Title != "Article" || out.Sources[0].URL != "https://example.com" {
 			t.Fatalf("output = %+v", out)
+		}
+		page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/article" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, "original page details")
+		}))
+		defer page.Close()
+		dial := &dialRecorder{target: page.Listener.Addr().String()}
+		fetch, err := NewFetchService(FetchServiceConfig{Resolver: &fakeDNSResolver{answers: map[string][]netip.Addr{"public.example": {testPublicIP}}}, DialContext: dial.DialContext, ProxyFunc: noProxyFunc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		details, err := fetch.Fetch(context.Background(), WebFetchInput{URL: out.Sources[1].URL})
+		if err != nil || !strings.Contains(details.Content, "original page details") {
+			t.Fatalf("details=%v err=%v", details, err)
 		}
 		encoded, _ := json.Marshal(out)
 		if strings.Contains(string(encoded), "private-") {
@@ -84,6 +102,9 @@ func TestModelSearchResponsesRoundTrip(t *testing.T) {
 		t.Fatal("independent identical searches changed request/cache prefix")
 	}
 	request := requests[0]
+	if strings.Contains(fmt.Sprint(request["include"]), "web_search_call.action.sources") {
+		t.Fatal("unexpected OpenAI include for Grok")
+	}
 	tools := request["tools"].([]any)
 	if len(tools) != 1 || tools[0].(map[string]any)["type"] != "web_search" {
 		t.Fatalf("tools = %v", tools)

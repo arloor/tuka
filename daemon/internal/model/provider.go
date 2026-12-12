@@ -159,6 +159,7 @@ type Message struct {
 	ToolCallID      string          `json:"tool_call_id,omitempty"`
 	Name            string          `json:"name,omitempty"`
 	RawItems        json.RawMessage `json:"raw_items,omitempty"`
+	SourceNote      string          `json:"-"` // also included in Content; needed when replaying signed Gemini parts
 	ReplayText      []string        `json:"-"` // plaintext actually replayed by the provider
 	OpaqueReplay    int             `json:"-"` // replay items that cannot be tokenized locally
 	CacheBreakpoint bool            `json:"cache_breakpoint,omitempty"`
@@ -299,16 +300,17 @@ type PromptCacheDiagnostics struct {
 }
 
 type StreamEvent struct {
-	Type       EventType             `json:"type"`
-	ResponseID string                `json:"response_id,omitempty"`
-	Model      string                `json:"model,omitempty"`
-	ItemID     string                `json:"item_id,omitempty"`
-	Index      int                   `json:"index,omitempty"`
-	Delta      string                `json:"delta,omitempty"`
-	ToolCall   *ToolCall             `json:"tool_call,omitempty"`
-	HostedTool *HostedToolStatus     `json:"hosted_tool,omitempty"`
-	Citations  []Citation            `json:"citations,omitempty"`
-	Usage      *contracts.TokenUsage `json:"usage,omitempty"`
+	Type          EventType             `json:"type"`
+	ResponseID    string                `json:"response_id,omitempty"`
+	Model         string                `json:"model,omitempty"`
+	ItemID        string                `json:"item_id,omitempty"`
+	Index         int                   `json:"index,omitempty"`
+	Delta         string                `json:"delta,omitempty"`
+	ToolCall      *ToolCall             `json:"tool_call,omitempty"`
+	HostedTool    *HostedToolStatus     `json:"hosted_tool,omitempty"`
+	SearchSources SearchSources         `json:"search_sources,omitempty"`
+	Citations     []Citation            `json:"citations,omitempty"`
+	Usage         *contracts.TokenUsage `json:"usage,omitempty"`
 	// ModelVersion is the provider-reported model on response_done, without
 	// the configured fallback that Model may use for display and telemetry.
 	ModelVersion string `json:"model_version,omitempty"`

@@ -803,3 +803,37 @@ func TestBridgePassesResponseMIMETypeAndExplicitCacheKey(t *testing.T) {
 		t.Fatalf("key=%q MIME type=%q", got.PromptCacheKey, got.ResponseMIMEType)
 	}
 }
+
+func TestSearchSourcesSurviveNextRequest(t *testing.T) {
+	for _, preserve := range []bool{true, false} {
+		backend := &recordingBackend{events: []tukemodel.StreamEvent{
+			{Type: tukemodel.EventResponseStart, ResponseID: "search"},
+			{Type: tukemodel.EventTextStart}, {Type: tukemodel.EventTextDelta, Delta: "answer"}, {Type: tukemodel.EventTextEnd},
+			{Type: tukemodel.EventResponseDone, Finish: &tukemodel.Finish{Reason: "stop"}, OpaqueItems: []json.RawMessage{json.RawMessage(`{"id":"ws","type":"web_search_call"}`)}, SearchSources: tukemodel.SearchSources{{URL: "https://example.org/detail"}, {URL: "https://example.org/detail", Title: "Details"}, {URL: "https://user@example.org/invalid"}}},
+		}}
+		bridge := &Bridge{Backend: backend, DefaultModel: "fixture-model", Thinking: tukemodel.ThinkingRequest{PreserveItems: preserve}}
+		req := &adkmodel.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("search", genai.RoleUser)}}
+		var answer *genai.Content
+		for resp, err := range bridge.GenerateContent(context.Background(), req, false) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !resp.Partial {
+				answer = resp.Content
+			}
+		}
+		if answer == nil || answer.Parts[0].Text != "answer" {
+			t.Fatalf("visible answer changed: %v", answer)
+		}
+		req.Contents = append(req.Contents, answer, genai.NewContentFromText("verify", genai.RoleUser))
+		for _, err := range bridge.GenerateContent(context.Background(), req, false) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		msg := backend.request.Messages[1]
+		if strings.Count(msg.Content, "https://example.org/detail") != 1 || !strings.Contains(msg.Content, "Details") || !strings.Contains(msg.Content, "web_fetch") || strings.Contains(msg.Content, "invalid") || (len(msg.RawItems) > 0) != preserve {
+			t.Fatalf("preserve=%v message=%+v", preserve, msg)
+		}
+	}
+}
