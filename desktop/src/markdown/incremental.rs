@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gpui::SharedString;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use sha2::{Digest as _, Sha256};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum InlineSpan {
@@ -46,6 +47,7 @@ pub enum MdBlock {
         code: SharedString,
         line_count: usize,
         tokens: Arc<[(Range<usize>, CodeTokenKind)]>,
+        source_hash: Option<SharedString>,
     },
     BlockQuote {
         blocks: Vec<MdBlock>,
@@ -706,11 +708,16 @@ pub fn parse_blocks(markdown: &str) -> Vec<MdBlock> {
                     if let Some((language, code)) = code_block.take() {
                         let line_count = code.lines().count();
                         let tokens = tokenize_code_block(&code, &language);
+                        let source_hash = language
+                            .trim()
+                            .eq_ignore_ascii_case("mermaid")
+                            .then(|| SharedString::from(format!("{:x}", Sha256::digest(&code))));
                         blocks.push(MdBlock::CodeBlock {
                             language,
                             code: SharedString::from(code),
                             line_count,
                             tokens,
+                            source_hash,
                         });
                     }
                 }
@@ -958,20 +965,44 @@ mod tests {
     fn code_block_precomputes_tokens_and_skips_diff_lexing() {
         let blocks = parse_blocks("```rust\n// note\nlet x = 42;\nlet s = \"hi\";\n```\n\n```diff\n+let y = 1;\n```\n");
         let MdBlock::CodeBlock {
-            line_count, tokens, ..
+            line_count,
+            tokens,
+            source_hash,
+            ..
         } = &blocks[0]
         else {
             panic!("expected rust code block");
         };
         assert_eq!(*line_count, 3);
+        assert!(source_hash.is_none());
         assert!(tokens.iter().any(|(_, k)| *k == CodeTokenKind::Comment));
         assert!(tokens.iter().any(|(_, k)| *k == CodeTokenKind::Keyword));
         assert!(tokens.iter().any(|(_, k)| *k == CodeTokenKind::Number));
         assert!(tokens.iter().any(|(_, k)| *k == CodeTokenKind::String));
 
-        let MdBlock::CodeBlock { tokens: diff_tokens, .. } = &blocks[1] else {
+        let MdBlock::CodeBlock {
+            tokens: diff_tokens,
+            source_hash: diff_hash,
+            ..
+        } = &blocks[1]
+        else {
             panic!("expected diff code block");
         };
         assert!(diff_tokens.is_empty());
+        assert!(diff_hash.is_none());
+    }
+
+    #[test]
+    fn code_block_precomputes_sha256_hash_only_for_mermaid() {
+        let blocks = parse_blocks("```MeRmAiD\nflowchart LR\nA --> B\n```\n");
+        let MdBlock::CodeBlock {
+            code, source_hash, ..
+        } = &blocks[0]
+        else {
+            panic!("expected mermaid code block");
+        };
+        let expected = format!("{:x}", Sha256::digest(code.as_ref()));
+        assert_eq!(source_hash.as_deref(), Some(expected.as_str()));
+        assert_eq!(expected.len(), 64);
     }
 }

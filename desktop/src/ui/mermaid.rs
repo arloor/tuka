@@ -155,8 +155,18 @@ fn cached_theme_spec(theme: &Theme) -> (Arc<MermaidThemeSpec>, SharedUri) {
 }
 
 pub struct MermaidResource {
-    pub uri: SharedUri,
     pub resource: Resource,
+    pub compile_error: Option<String>,
+}
+
+#[cfg(test)]
+impl MermaidResource {
+    fn uri(&self) -> &str {
+        match &self.resource {
+            Resource::Uri(uri) => uri.as_ref(),
+            _ => unreachable!("MermaidResource always wraps Resource::Uri"),
+        }
+    }
 }
 
 type CompiledSvg = Result<Arc<[u8]>, String>;
@@ -195,16 +205,34 @@ fn registry() -> &'static Mutex<MermaidRegistry> {
 }
 
 pub fn register_mermaid_diagram(source: &str, theme: &Theme) -> MermaidResource {
+    let source_hash = format!("{:x}", Sha256::digest(source));
+    register_mermaid_diagram_with_hash(source, &source_hash, theme)
+}
+
+pub fn register_mermaid_diagram_with_hash(
+    source: &str,
+    source_hash: &str,
+    theme: &Theme,
+) -> MermaidResource {
     let (spec, signature) = cached_theme_spec(theme);
-    let uri = SharedUri::from(format!(
-        "{URI_PREFIX}{signature}/{:x}",
-        Sha256::digest(source),
-    ));
+    let uri = SharedUri::from(format!("{URI_PREFIX}{signature}/{source_hash}"));
     let mut state = registry().lock().unwrap_or_else(|e| e.into_inner());
-    if state.entries.to_back(&uri).is_none() {
+    let compile_error = if let Some(entry) = state.entries.to_back(&uri) {
+        entry
+            .diagram
+            .compiled
+            .get()
+            .and_then(|res| res.as_ref().err().cloned())
+    } else {
         let compiled = OnceLock::new();
-        let source = if source.len() > MAX_SOURCE_BYTES {
-            let _ = compiled.set(Err("源码超过 256 KiB".into()));
+        let initial_error = if source.len() > MAX_SOURCE_BYTES {
+            let msg = "源码超过 256 KiB".to_owned();
+            let _ = compiled.set(Err(msg.clone()));
+            Some(msg)
+        } else {
+            None
+        };
+        let source = if initial_error.is_some() {
             Arc::from("")
         } else {
             Arc::from(source)
@@ -220,11 +248,12 @@ pub fn register_mermaid_diagram(source: &str, theme: &Theme) -> MermaidResource 
                 svg_bytes: 0,
             },
         );
-    }
+        initial_error
+    };
     state.trim();
     MermaidResource {
-        resource: Resource::Uri(uri.clone()),
-        uri,
+        resource: Resource::Uri(uri),
+        compile_error,
     }
 }
 
@@ -255,19 +284,6 @@ pub fn render_registered_svg(uri: &str) -> CompiledSvg {
         }
     }
     result.clone()
-}
-
-pub fn lookup_compile_error(uri: &str) -> Option<String> {
-    let state = registry().lock().unwrap_or_else(|e| e.into_inner());
-    state
-        .entries
-        .get(&SharedUri::from(uri.to_owned()))?
-        .diagram
-        .compiled
-        .get()?
-        .as_ref()
-        .err()
-        .cloned()
 }
 
 pub fn compile_mermaid_to_svg(source: &str, spec: &MermaidThemeSpec) -> Result<Vec<u8>, String> {
@@ -404,8 +420,8 @@ mod tests {
         );
         let source = "flowchart LR\n A --> B";
         assert_ne!(
-            register_mermaid_diagram(source, &light).uri,
-            register_mermaid_diagram(source, &dark).uri
+            register_mermaid_diagram(source, &light).uri(),
+            register_mermaid_diagram(source, &dark).uri()
         );
     }
 
@@ -413,16 +429,22 @@ mod tests {
     fn rejects_and_caches_invalid_or_excessive_source() {
         let theme = Theme::default();
         let source = "flowchart LR\n subgraph Unclosed\n A --> B";
-        let diagram = register_mermaid_diagram(source, &theme);
-        assert!(lookup_compile_error(diagram.uri.as_ref()).is_none());
-        let error = render_registered_svg(diagram.uri.as_ref()).unwrap_err();
-        assert_eq!(
-            lookup_compile_error(diagram.uri.as_ref()),
-            Some(error.clone())
-        );
-        assert_eq!(
-            render_registered_svg(diagram.uri.as_ref()).unwrap_err(),
-            error
+        let hash = format!("{:x}", Sha256::digest(source));
+        let diagram = register_mermaid_diagram_with_hash(source, &hash, &theme);
+        assert_eq!(diagram.uri(), register_mermaid_diagram(source, &theme).uri());
+        assert!(diagram.compile_error.is_none());
+        let error = render_registered_svg(diagram.uri()).unwrap_err();
+        let reregistered = register_mermaid_diagram_with_hash(source, &hash, &theme);
+        assert_eq!(reregistered.compile_error, Some(error.clone()));
+        assert_eq!(render_registered_svg(diagram.uri()).unwrap_err(), error);
+
+        let oversized = "X".repeat(MAX_SOURCE_BYTES + 1);
+        let oversized_diagram = register_mermaid_diagram(&oversized, &theme);
+        assert!(
+            oversized_diagram
+                .compile_error
+                .as_deref()
+                .is_some_and(|err| err.contains("256 KiB"))
         );
 
         let spec = light_spec();
@@ -448,9 +470,9 @@ mod tests {
         let theme = Theme::default();
         let diagram = register_mermaid_diagram("flowchart LR\n Input --> Output", &theme);
         let registered_again = register_mermaid_diagram("flowchart LR\n Input --> Output", &theme);
-        assert_eq!(diagram.uri, registered_again.uri);
-        let inline = render_registered_svg(diagram.uri.as_ref()).unwrap();
-        let preview = render_registered_svg(registered_again.uri.as_ref()).unwrap();
+        assert_eq!(diagram.uri(), registered_again.uri());
+        let inline = render_registered_svg(diagram.uri()).unwrap();
+        let preview = render_registered_svg(registered_again.uri()).unwrap();
         assert!(Arc::ptr_eq(&inline, &preview));
     }
 

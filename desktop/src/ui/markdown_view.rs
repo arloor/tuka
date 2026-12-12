@@ -498,12 +498,14 @@ fn render_block(
             code,
             line_count,
             tokens,
+            source_hash,
         } => CodeBlockCard {
             id,
             language: language.clone(),
             code: code.clone(),
             line_count: *line_count,
             tokens: tokens.clone(),
+            source_hash: source_hash.clone(),
             open_fence,
             on_preview_image: on_preview_image.cloned(),
         }
@@ -989,6 +991,7 @@ struct CodeBlockCard {
     code: SharedString,
     line_count: usize,
     tokens: Arc<[(Range<usize>, CodeTokenKind)]>,
+    source_hash: Option<SharedString>,
     open_fence: bool,
     on_preview_image: Option<OnPreviewImage>,
 }
@@ -1001,6 +1004,7 @@ impl RenderOnce for CodeBlockCard {
             code,
             line_count,
             tokens,
+            source_hash,
             ..
         } = self;
         let lang_lower = language.trim().to_ascii_lowercase();
@@ -1018,11 +1022,13 @@ impl RenderOnce for CodeBlockCard {
         });
         let theme = cx.theme();
         let is_dark = theme.mode.is_dark();
-        let diagram =
-            (is_mermaid && !streaming).then(|| mermaid::register_mermaid_diagram(&code, theme));
+        let diagram = (is_mermaid && !streaming).then(|| match source_hash.as_deref() {
+            Some(hash) => mermaid::register_mermaid_diagram_with_hash(&code, hash, theme),
+            None => mermaid::register_mermaid_diagram(&code, theme),
+        });
         let compile_error = diagram
             .as_ref()
-            .and_then(|diagram| mermaid::lookup_compile_error(diagram.uri.as_ref()));
+            .and_then(|diagram| diagram.compile_error.clone());
         let show_source = mode.as_ref().is_some_and(|mode| *mode.read(cx));
         let show_diagram = diagram.is_some() && !show_source && compile_error.is_none();
         let preview_item = diagram.filter(|_| show_diagram).map(|preview| ImagePreviewItem {
