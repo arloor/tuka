@@ -86,7 +86,7 @@ import Testing
         Issue.record("other Space must reject default input")
     } catch let error as MacCtlError {
         #expect(error.code == "window_other_space")
-        for hint in ["其他 Space", "snapshot/screenshot", "show --window 7 --no-restore-focus", "restore-focus --pid"] {
+        for hint in ["其他 Space", "snapshot/screenshot"] {
             #expect(error.message.contains(hint))
         }
     }
@@ -104,29 +104,13 @@ import Testing
     #expect(!OutputFormatter.formatAction(result).contains("previousPid="))
 }
 
-@Test func focusReturnOnlyOwnsExplicitActivationStillInForeground() {
-    // auto/background never acquire focus ownership, even if the target becomes frontmost externally.
-    for mode in [RequestedMode.auto, .background] {
-        for current: Int32? in [10, 20, 30, nil] {
-            #expect(Engine.focusReturnPid(mode: mode, previousPid: 10, targetPid: 20, currentPid: current) == nil)
-        }
-    }
-    #expect(Engine.focusReturnPid(mode: .activate, previousPid: 10, targetPid: 20, currentPid: 20) == 10)
-    // After activation, a manual switch to a third app during post-action wait relinquishes ownership.
-    #expect(Engine.focusReturnPid(mode: .activate, previousPid: 10, targetPid: 20, currentPid: 30) == nil)
-    #expect(Engine.focusReturnPid(mode: .activate, previousPid: 10, targetPid: 20, currentPid: 10) == nil)
-    #expect(Engine.focusReturnPid(mode: .activate, previousPid: 10, targetPid: 20, currentPid: nil) == nil)
-    #expect(Engine.focusReturnPid(mode: .activate, previousPid: 20, targetPid: 20, currentPid: 20) == nil)
-    #expect(Engine.focusReturnPid(mode: .activate, previousPid: nil, targetPid: 20, currentPid: 20) == nil)
-}
-
-@Test func mcpRestoreFocusRejectsBooleanPidBeforeActivation() async {
+@Test func mcpRestoreFocusAlwaysDenied() async {
     for pid in ["true", "false", "0", "-1", "1.5", "2147483648", "null", "\"42\""] {
         let response = await McpServer.handleLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"mac_restore_focus\",\"arguments\":{\"pid\":\(pid)}}}")
         let result = response?["result"] as? [String: Any]
         let text = ((result?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         #expect(result?["isError"] as? Bool == true)
-        #expect(text.contains("[invalid_argument]"))
+        #expect(text.contains("[background_requires_activation]"))
     }
 }
 

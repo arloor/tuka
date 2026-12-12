@@ -74,7 +74,5 @@ Windows 的 command 使用 `tukad.exe`。更改配置后刷新 MCP 连接。暴�
 - 遇到 `show_failed`、`window_other_space` 或 `window_other_desktop`，但 `snapshot` 已有节点时，禁止连打 `show`，直接读树。
 - `--query` 同时尝试中文和英文标识：例如「香港」以及 URL/Header 中的 `hongkong`、`account`，不能仅凭中文 `matched=0` 判断不存在。
 - macOS 使用 `[other-space]` / `window_other_space` 标记其他 Space 窗口，判定基于前台窗口匹配整个活跃显示器矩形及目标正常坐标。Windows 使用 `[other-desktop]` / `window_other_desktop` 标记其他虚拟桌面窗口。同 Space 或同桌面被遮挡的窗口仍是 on-screen。
-- macOS `[other-space]` 可后台执行并回读核验 `fill @eN`、单次左键 `click @eN`（表格选行及复选框、开关等有可读状态的控件），以及命中原生 `AXScrollArea` 和对应 `AXScrollBar` 的滚动。
-- GPUI 虚拟列表滚动、无状态按钮、坐标点击、右键、双击以及 `key` / `type` 仍返回 `window_other_space`。遇到无法核实的 AX 动作，先回读状态再决定是否重试。Windows 其他虚拟桌面的后台输入仍返回 `window_other_desktop`。
-- 确认需切换时，用 `show --window <WID> --no-restore-focus` 一次，记录 `previousPid`，完成本段操作后用 `restore-focus --pid <previousPid>` 归还。daemon 在完成、partial、超时、取消或错误时归还尚未恢复的原前台。显式 `--mode activate` 默认在单次操作后归还焦点；`--no-restore-focus` 保留目标前台。隐藏、最小化、同 Space 或同桌面离屏及托盘目标须先 `show`；恢复后可能发现目标仍在其他 Space 或虚拟桌面。
-- 底层 MCP 对应 macOS 的 `mac_show` / `mac_restore_focus` 和 Windows 的 `win_show` / `win_restore_focus`。显示时传 `restoreFocus: false`，归还焦点时将 `previousPid` 传给 `pid`。直接使用底层 CLI/MCP 时，调用方负责最后归还焦点。
+- macOS 后台优先：每次写前指定 `--window` 重新 `snapshot`。`auto` 单击优先 `@eN` 或坐标匹配的 AX 控件（含普通按钮）；无 AX 路径时，通过目标校验且允许事件输入的应用均可尝试一次 PID 单击。明确请求的双击、右键和无原生滚动条的滚动可走 PID。禁止用双击替代单击。`pid_event`、无状态 `AXPress` 仅表示派发，须回读结果；效果不明禁止重发。无后台路径时才临时激活（可能切 Space，尽力恢复焦点）；`key`、`type` 需要前台。`--mode background` 禁止激活；隐藏、最小化不自动恢复。
+- Windows 跨桌面输入仍返回 `window_other_desktop`。仅 Windows 可以按需用 `show --window <WID> --no-restore-focus`，记录 `previousPid`，结束时 `restore-focus --pid <previousPid>`（MCP：`win_show`、`win_restore_focus`）。

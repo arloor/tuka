@@ -122,7 +122,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 }
 
 func (m *Manager) shouldStartOverlay() bool {
-	if m == nil || m.cfg.disableOverlay || !isOverlayEnabled() {
+	if m == nil || m.cfg.goos == "darwin" || m.cfg.disableOverlay || !isOverlayEnabled() {
 		return false
 	}
 	if m.cfg.startOverlayFn != nil {
@@ -131,7 +131,7 @@ func (m *Manager) shouldStartOverlay() bool {
 	if m.customRunner {
 		return false
 	}
-	return m.cfg.goos == "darwin" || m.cfg.goos == "windows"
+	return m.cfg.goos == "windows"
 }
 
 func (m *Manager) startOverlay(ctx context.Context, bin string) (overlayHandle, error) {
@@ -290,6 +290,40 @@ func (m *Manager) acquireRunSlot(ctx context.Context) (func(), error) {
 	}
 }
 
+// Called after stripping a redundant executable. Never pass unknown options to a legacy helper.
+func strictMacCommand(args []string) (bool, error) {
+	denied := &tools.ToolError{Code: tools.ErrorPermissionDenied, Operation: "computer_ctl", Detail: "unsupported macOS command or option"}
+	write := false
+	switch args[0] {
+	case "windows", "list-windows", "snapshot", "screenshot", "capture", "doctor":
+	case "click", "fill", "scroll", "key", "type":
+		write = true
+	default:
+		return false, denied
+	}
+	mode := false
+	for i, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch arg {
+		case "--right", "--double":
+			if args[0] != "click" {
+				return false, denied
+			}
+		case "--mode", "--background":
+			if mode || arg == "--mode" && (i+1 >= len(args) || args[i+1] != "auto" && args[i+1] != "background" && args[i+1] != "activate") {
+				return false, denied
+			}
+			mode = true
+		case "--window", "-w", "--pid", "--app", "-a", "--title", "-t", "--out", "-o", "--query", "-q", "--max-nodes", "--max-depth", "--on-screen", "--interactive", "--no-text", "--diff", "--bounds", "--with-bounds", "--grid", "--annotate", "--retina", "--wait", "--wait-ms", "--screenshot", "--direction", "--amount":
+		default:
+			return false, denied
+		}
+	}
+	return write, nil
+}
+
 func (m *Manager) executeCLI(
 	ctx context.Context,
 	bin string,
@@ -302,6 +336,13 @@ func (m *Manager) executeCLI(
 		return SubagentCLIOutput{}, err
 	}
 
+	write := false
+	if m.Platform() == "darwin" {
+		write, err = strictMacCommand(args)
+		if err != nil {
+			return SubagentCLIOutput{}, err
+		}
+	}
 	args, shotPath := normalizeScreenshotArgs(args, screenshotDir, seq)
 
 	timeout := defaultCLITimeout
@@ -315,6 +356,12 @@ func (m *Manager) executeCLI(
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	if write {
+		cap, probeErr := m.cfg.runCLICommandFn(cmdCtx, bin, []string{"capabilities"})
+		if probeErr != nil || cap.ExitCode != 0 || cap.TimedOut || cap.Truncated || strings.TrimSpace(cap.Stdout) != "background-first-v4" {
+			return SubagentCLIOutput{}, &tools.ToolError{Code: tools.ErrorUnavailable, Operation: "computer_ctl", Detail: "background-first helper unavailable; read only"}
+		}
+	}
 	journal, _ := ctx.Value(subagentrun.ContextKey{}).(*subagentrun.Run)
 	started := time.Now()
 	commandID := 0

@@ -301,13 +301,13 @@ func ToolResult(name string, args, result map[string]any) any {
 
 func CLIArgs(args []string) []string {
 	out := append([]string(nil), args...)
-	if len(out) > 0 && strings.EqualFold(out[0], "agent-browser") {
+	if len(out) > 0 && (strings.EqualFold(out[0], "agent-browser") || strings.EqualFold(strings.TrimSpace(out[0]), "mac-ctl")) {
 		out = out[1:]
 	}
 	if len(out) == 0 {
 		return out
 	}
-	switch strings.ToLower(out[0]) {
+	switch strings.ToLower(strings.TrimSpace(out[0])) {
 	case "type":
 		for i := 1; i < len(out); i++ {
 			out[i] = "<redacted>"
@@ -333,13 +333,13 @@ func CLIArgs(args []string) []string {
 }
 
 func PrivateCLIOutput(args []string) bool {
-	if len(args) > 0 && strings.EqualFold(args[0], "agent-browser") {
+	if len(args) > 0 && (strings.EqualFold(args[0], "agent-browser") || strings.EqualFold(strings.TrimSpace(args[0]), "mac-ctl")) {
 		args = args[1:]
 	}
 	if len(args) == 0 {
 		return false
 	}
-	switch strings.ToLower(args[0]) {
+	switch strings.ToLower(strings.TrimSpace(args[0])) {
 	case "fill", "type", "select", "eval", "batch", "cookies", "storage", "auth", "set", "upload", "keyboard":
 		return true
 	}

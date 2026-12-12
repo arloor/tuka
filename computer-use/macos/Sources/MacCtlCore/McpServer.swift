@@ -5,20 +5,21 @@ import CoreFoundation
 /// Supports Antigravity and any MCP-compatible coding agent directly via `mac-ctl mcp`.
 public enum McpServer {
     public static let instructions = """
-    PID mouse dispatch may reorder AppKit windows; some views reject first mouse. Verify the observed result.
-    Read-only snapshot/screenshot work directly on hidden/minimized/offscreen/other-Space windows without show or Space switching. After show_failed/window_other_space with snapshot nodes, never repeat show; read the tree. Try Chinese and English --query identifiers (香港, hongkong, account from URL/Header).
-    [other-space] auto/background can verify fill @eN, single left click @eN on table rows or readable state controls, and scroll when the native AXScrollArea has an axis-matching AXScrollBar.
-    GPUI virtual-list scroll, stateless buttons, coordinate clicks, right/double clicks, key and type return window_other_space. Read back uncertain AX results before retrying. To switch, run show --window <WID> --no-restore-focus once, keep previousPid, finish the segment, then run restore-focus --pid <previousPid>. The daemon returns outstanding focus at run end, including partial/timeout/cancellation/error; direct CLI/MCP callers restore it themselves.
-    Explicit --mode activate can cross Spaces, wait for stable geometry and active focus, then restore focus by default. Hidden/minimized/same-Space offscreen/tray input still requires show first. Unhide/unminimize may reveal other-Space state.
-    MCP: use mac_show restoreFocus=false, then mac_restore_focus pid=<previousPid>.
-    Use the latest snapshot/screenshot to locate the intended scrollable pane, not just the window. Coordinates are logical points from the window's top-left, not normalized fractions or Retina pixels. Use mac_scroll with direction=up/down/left/right and positive amount (default 120). Direction means which content to reveal; the controller maps signs and emits a complete continuous began/changed/ended gesture. Do not calculate signs or compensate for Natural scrolling or Mos in the caller. If unchanged, check pane hit-testing, scroll boundaries and direction before retrying; use mode=activate only after background delivery is demonstrably ineffective. Wait for scrolling/UI updates to settle, then verify visible rows or scrollbar position. An ok result confirms event dispatch, not that the intended pane moved. After clicking a row, verify the selected row and detail title before reading its values. Never change the user's scrolling preferences or quit their utilities as an automation workaround.
+    Background first. Read snapshot/screenshot directly across Spaces. Use the latest windowId and snapshot.
+    Auto prefers AX, then eligible PID clicks and scrolling, with temporary activation last. Background never activates. Never retry uncertain results. Check visible rows after scroll.
     """
 
     public static func runStdioLoop() async {
+        var paused = false
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
-            if let response = await handleLine(trimmed) {
+            if let response = await handleLine(trimmed, paused: paused) {
+                if let result = response["result"] as? [String: Any], result["isError"] as? Bool == true,
+                   let text = (result["content"] as? [[String: Any]])?.first?["text"] as? String,
+                   ["background_effect_unverified", "background_isolation_changed", "internal_error"].contains(where: { text.hasPrefix("error [\($0)]") }) {
+                    paused = true
+                }
                 if let data = try? JSONSerialization.data(withJSONObject: response, options: [.sortedKeys]),
                    let str = String(data: data, encoding: .utf8)
                 {
@@ -28,7 +29,7 @@ public enum McpServer {
         }
     }
 
-    public static func handleLine(_ line: String) async -> [String: Any]? {
+    public static func handleLine(_ line: String, paused: Bool = false) async -> [String: Any]? {
         guard let data = line.data(using: .utf8),
               let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
@@ -65,7 +66,7 @@ public enum McpServer {
         case "tools/call":
             let name = params["name"] as? String ?? ""
             let args = params["arguments"] as? [String: Any] ?? [:]
-            return await dispatchTool(id: respId, name: name, args: args)
+            return await dispatchTool(id: respId, name: name, args: args, paused: paused)
         default:
             return errorResponse(id: respId, code: -32601, message: "Method not found: \(method)")
         }
@@ -77,13 +78,16 @@ public enum McpServer {
             "app": ["type": "string", "description": "Target application name or bundle ID substring."],
             "title": ["type": "string", "description": "Optional window title substring filter."],
             "pid": ["type": "integer", "description": "Optional owning process PID."],
-            "allowSensitive": ["type": "boolean", "description": "Allow operating blocked system/password apps (default false)."],
         ]
 
         func merge(_ extra: [String: Any]) -> [String: Any] {
             var merged = targetProps
             for (k, v) in extra { merged[k] = v }
             return merged
+        }
+
+        func writeProperties(_ extra: [String: Any]) -> [String: Any] {
+            merge(extra).filter { $0.key != "app" && $0.key != "title" }
         }
 
         return [
@@ -104,16 +108,6 @@ public enum McpServer {
                         "onScreenOnly": ["type": "boolean", "description": "Only return on-screen windows (default false)."],
                     ],
                 ],
-            ],
-            [
-                "name": "mac_restore_focus",
-                "description": "Return focus to the original user application after a cross-Space interaction segment.",
-                "inputSchema": ["type": "object", "properties": ["pid": ["type": "integer", "minimum": 1]], "required": ["pid"]],
-            ],
-            [
-                "name": "mac_show",
-                "description": "Reveal a minimized, hidden, offscreen or tray app window. Restores user focus by default.",
-                "inputSchema": ["type": "object", "properties": merge(["restoreFocus": ["type": "boolean"]])],
             ],
             [
                 "name": "mac_snapshot",
@@ -143,93 +137,99 @@ public enum McpServer {
                 ],
             ],
             [
+                "name": "mac_key", "description": "Temporary foreground key in a verified window.",
+                "inputSchema": ["type": "object", "required": ["windowId", "key"],
+                    "properties": writeProperties(["key": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["auto", "activate"]]])],
+            ],
+            [
+                "name": "mac_type", "description": "Temporary foreground type in a verified window.",
+                "inputSchema": ["type": "object", "required": ["windowId", "text"],
+                    "properties": writeProperties(["text": ["type": "string"],
+                        "mode": ["type": "string", "enum": ["auto", "activate"]]])],
+            ],
+            [
                 "name": "mac_click",
-                "description": "Click an @eN Accessibility element (true background AXPress by default) or relative window coordinates (rx, ry; tries background AX hit-test press then CGEvent.postToPid by default without activating; only activates when mode='activate').",
+                "description": "Prefer a snapshot ref. Single clicks use AX first, including coordinate matches. If AX cannot act, try one PID click regardless of framework. Dispatch does not prove acceptance. Verify effects, never substitute double for single.",
                 "inputSchema": [
                     "type": "object",
-                    "properties": merge([
+                    "required": ["windowId"],
+                    "oneOf": [["required": ["ref"]], ["required": ["rx", "ry"]]],
+                    "properties": writeProperties([
+                        "rx": ["type": "number"], "ry": ["type": "number"],
+                        "rightButton": ["type": "boolean"], "doubleClick": ["type": "boolean"],
                         "ref": ["type": "string", "description": "Element reference like @e3 from mac_snapshot."],
-                        "rx": ["type": "number", "description": "Relative X coordinate inside window (logical points)."],
-                        "ry": ["type": "number", "description": "Relative Y coordinate inside window (logical points)."],
-                        "mode": ["type": "string", "enum": ["auto", "background", "activate"], "description": "auto tries AX first without activation. background uses verified AX row selection or window-targeted mouse events; use it after AXPress accepts but does not act. activate is the foreground fallback. Verify the selected item/detail after clicking."],
-                        "restoreFocus": ["type": "boolean", "description": "Restore previous frontmost app after explicit activate mode (default true)."],
-                        "doubleClick": ["type": "boolean", "description": "Double-click instead of single click."],
-                        "rightButton": ["type": "boolean", "description": "Right-click instead of left-click."],
+                        "mode": ["type": "string", "enum": ["auto", "background", "activate"]],
                     ]),
                 ],
             ],
             [
                 "name": "mac_fill",
-                "description": "Fill text into an @eN input field via true background AXSetValue (falls back to click+type if needed).",
+                "description": "Fill text into an @eN input field via AXSetValue first, then temporary activation if necessary.",
                 "inputSchema": [
                     "type": "object",
-                    "required": ["ref", "text"],
-                    "properties": merge([
+                    "required": ["windowId", "ref", "text"],
+                    "properties": writeProperties([
                         "ref": ["type": "string", "description": "Input element reference like @e5."],
                         "text": ["type": "string", "description": "Text to set in the input field."],
                         "mode": ["type": "string", "enum": ["auto", "background", "activate"]],
-                        "restoreFocus": ["type": "boolean"],
-                    ]),
-                ],
-            ],
-            [
-                "name": "mac_key",
-                "description": "Send a keyboard shortcut (e.g. cmd+b, esc, enter) directly to the target process via CGEvent.postToPid without activating it.",
-                "inputSchema": [
-                    "type": "object",
-                    "required": ["combo"],
-                    "properties": merge([
-                        "combo": ["type": "string", "description": "Key combo like cmd+b, cmd+shift+i, esc, enter."],
-                        "mode": ["type": "string", "enum": ["auto", "background", "activate"]],
-                        "restoreFocus": ["type": "boolean"],
-                    ]),
-                ],
-            ],
-            [
-                "name": "mac_type",
-                "description": "Type Unicode text directly into the target process via CGEvent.postToPid.",
-                "inputSchema": [
-                    "type": "object",
-                    "required": ["text"],
-                    "properties": merge([
-                        "text": ["type": "string", "description": "Text to type."],
-                        "mode": ["type": "string", "enum": ["auto", "background", "activate"]],
-                        "restoreFocus": ["type": "boolean"],
                     ]),
                 ],
             ],
             [
                 "name": "mac_scroll",
-                "description": "Scroll inside the intended pane using direction (up/down/left/right) and positive amount (default 120 pixels). The controller maps direction and sends a complete continuous gesture. Verify pane movement; ok only confirms dispatch.",
+                "description": "Prefer AX (120 = 10%), then PID gesture (pixels). Verify visible rows before any explicit activation.",
                 "inputSchema": [
                     "type": "object",
-                    "required": ["rx", "ry", "direction"],
+                    "required": ["windowId", "rx", "ry", "direction"],
                     "additionalProperties": false,
-                    "properties": merge([
+                    "properties": writeProperties([
                         "rx": ["type": "number", "description": "X in logical points from window left; choose a point inside the target scrollable pane, not a normalized fraction or screenshot physical pixel."],
                         "ry": ["type": "number", "description": "Y in logical points from window top; choose a point inside the target scrollable pane."],
                         "direction": ["type": "string", "enum": ["up", "down", "left", "right"], "description": "Which content to reveal: down reveals lower content, right reveals content to the right."],
-                        "amount": ["type": "integer", "minimum": 1, "maximum": 2147483647, "default": 120, "description": "Positive pixel delta for direction. Requires direction; actual movement depends on app handling and boundaries."],
-                        "mode": ["type": "string", "enum": ["auto", "background", "activate"], "description": "Default auto posts to the process without activation. Use activate only after checking pane, boundaries and direction and verifying background delivery failed."],
-                        "restoreFocus": ["type": "boolean", "description": "Restore the previous frontmost app after explicit activate mode (default true)."],
+                        "amount": ["type": "integer", "minimum": 1, "maximum": 2147483647, "default": 120, "description": "Positive step size for direction. Requires direction; actual movement depends on app handling and boundaries."],
+                        "mode": ["type": "string", "enum": ["auto", "background", "activate"]],
                     ]),
                 ],
             ],
         ]
     }
 
-    private static func dispatchTool(id: Any, name: String, args: [String: Any]) async -> [String: Any] {
+    private static func dispatchTool(id: Any, name: String, args: [String: Any], paused: Bool) async -> [String: Any] {
         do {
+            if paused && ["mac_click", "mac_scroll", "mac_fill", "mac_key", "mac_type"].contains(name) { throw BackgroundPolicy.changed }
+            if ["mac_show", "mac_restore_focus"].contains(name) ||
+                args.keys.contains(where: { ["restorefocus", "activate", "background", "allowsensitive"].contains($0.lowercased()) }) {
+                throw BackgroundPolicy.denied
+            }
+            if let mode = args["mode"], !["auto", "background", "activate"].contains(mode as? String ?? "") { throw BackgroundPolicy.denied }
+            if let value = args["windowId"], !(value is UInt32) || CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID() {
+                throw MacCtlError("invalid_argument", "Invalid windowId")
+            }
+            if ["mac_click", "mac_fill", "mac_scroll", "mac_key", "mac_type"].contains(name) {
+                for key in ["rx", "ry", "rightButton", "doubleClick"] {
+                    guard let value = args[key] else { continue }
+                    guard let number = value as? NSNumber,
+                          (CFGetTypeID(number) == CFBooleanGetTypeID()) == (key == "rightButton" || key == "doubleClick") else {
+                        throw MacCtlError("invalid_argument", "Invalid \(key)")
+                    }
+                }
+                let actionKeys: Set<String> = name == "mac_scroll" ? ["rx", "ry", "direction", "amount"] :
+                    (name == "mac_fill" ? ["ref", "text"] : name == "mac_click" ? ["ref", "rx", "ry", "rightButton", "doubleClick"] :
+                     [name == "mac_key" ? "key" : "text"])
+                guard Set(args.keys).isSubset(of: actionKeys.union(["windowId", "mode", "pid"])) else {
+                    throw MacCtlError("invalid_argument", "Unsupported action option")
+                }
+            }
             let selector = WindowSelector(
                 windowId: (args["windowId"] as? NSNumber)?.uint32Value,
                 app: args["app"] as? String,
                 title: args["title"] as? String,
                 pid: (args["pid"] as? NSNumber)?.int32Value
             )
-            let allowSensitive = (args["allowSensitive"] as? Bool) ?? false
+            let allowSensitive = false
             let mode = RequestedMode(rawValue: (args["mode"] as? String) ?? "auto") ?? .auto
-            let restoreFocus = (args["restoreFocus"] as? Bool) ?? true
-            let opts = ActionOptions(mode: mode, restoreFocus: restoreFocus, allowSensitive: allowSensitive)
+            let opts = ActionOptions(mode: mode)
 
             switch name {
             case "mac_doctor":
@@ -245,17 +245,6 @@ public enum McpServer {
                     includeOffScreen: !onScreenOnly
                 )
                 return toolTextResult(id: id, text: OutputFormatter.formatWindows(res, windowlessApps: onScreenOnly || selector.title != nil ? [] : WindowManager.windowlessApps(app: selector.app, pid: selector.pid)))
-
-            case "mac_restore_focus":
-                guard let number = args["pid"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                      let pid = Int32(number.stringValue), pid > 0 else {
-                    throw MacCtlError("invalid_argument", "mac_restore_focus 需要正整数 pid。")
-                }
-                return toolTextResult(id: id, text: try await Engine.restoreFocus(pid: pid))
-
-            case "mac_show":
-                let res = try await Engine.show(selector: selector, restoreFocus: restoreFocus, allowSensitive: allowSensitive)
-                return toolTextResult(id: id, text: OutputFormatter.formatAction(res))
 
             case "mac_snapshot":
                 let maxNodes = (args["maxNodes"] as? NSNumber)?.intValue ?? 250
@@ -304,6 +293,12 @@ public enum McpServer {
                 }
                 return okResponse(id: id, result: ["content": content, "isError": false])
 
+            case "mac_key", "mac_type":
+                let key = name == "mac_key"
+                guard let value = args[key ? "key" : "text"] as? String else { throw MacCtlError("invalid_argument", "Missing key or text") }
+                let res = try await Engine.keyboard(selector: selector, value: value, key: key, options: opts)
+                return toolTextResult(id: id, text: OutputFormatter.formatAction(res))
+
             case "mac_click":
                 let res = try await Engine.click(
                     selector: selector,
@@ -321,20 +316,6 @@ public enum McpServer {
                     throw MacCtlError("invalid_argument", "mac_fill 需要 ref 和 text 参数。")
                 }
                 let res = try await Engine.fill(selector: selector, ref: ref, text: text, options: opts)
-                return toolTextResult(id: id, text: OutputFormatter.formatAction(res))
-
-            case "mac_key":
-                guard let combo = args["combo"] as? String else {
-                    throw MacCtlError("invalid_argument", "mac_key 需要 combo 参数。")
-                }
-                let res = try await Engine.key(selector: selector, combo: combo, options: opts)
-                return toolTextResult(id: id, text: OutputFormatter.formatAction(res))
-
-            case "mac_type":
-                guard let text = args["text"] as? String else {
-                    throw MacCtlError("invalid_argument", "mac_type 需要 text 参数。")
-                }
-                let res = try await Engine.typeText(selector: selector, text: text, options: opts)
                 return toolTextResult(id: id, text: OutputFormatter.formatAction(res))
 
             case "mac_scroll":

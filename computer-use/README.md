@@ -9,7 +9,7 @@ agent receives a summary and evidence paths. The native controllers remain avail
 for diagnostics:
 
 - **Windows (`windows/` → `bin/win-ctl.exe`)**: Native Rust binary using Win32, COM UI Automation, `PrintWindow(PW_RENDERFULLCONTENT)`, `PostMessageW`, and `SendInput` (Per-Monitor DPI v2 aware).
-- **macOS (`macos/` → `bin/mac-ctl`)**: Native Swift binary using `AXUIElement`, `ScreenCaptureKit`, and `CGEvent.postToPid`.
+- **macOS (`macos/` → `bin/mac-ctl`)**: Native Swift binary using `AXUIElement` and `ScreenCaptureKit`.
 
 ## Quick Install on Windows
 
@@ -40,12 +40,9 @@ Like `mac-ctl`, `win-ctl` returns compact agent output with `wid=` window IDs an
 
 Designed for **Antigravity**, **Tuka**, **Codex**, **Claude Code**, and any local coding agent that needs to inspect, screenshot, and interact with macOS desktop applications **without stealing foreground focus whenever possible**.
 
-## Architecture: 3-Tier Background-First Execution
+## macOS background-first mode
 
-1. **L1 Semantic Background (`mode: "ax"`)** — Uses `AXUIElement` (`kAXPressAction`, `kAXValueAttribute`) to inspect and operate controls via compact `@e1`, `@e2`... references without moving the cursor or activating the window (works even when the target window is occluded).
-2. **L2 Process-Targeted Events (`mode: "pid_event"`)** — Uses `CGEvent.postToPid(pid)` to deliver keyboard shortcuts and Unicode text directly to the target process queue without bringing it to the front.
-3. **L3 Brief Activation + Focus Restore (`mode: "activated"`)** — Fallback for self-drawn GPU/Metal apps (e.g. GPUI, games, Canvas) on raw coordinate clicks/scrolls; automatically saves and restores the user's previous frontmost application (`restoredFocus: true`).
-4. **Background Window Capture** — Uses `ScreenCaptureKit` (`SCScreenshotManager.captureImage`) with a non-blocking 1.5s timeout fallback to WindowServer backing-store capture, outputting 1x logical-point PNGs so screenshot coordinates match click coordinates 1:1, with optional `--annotate` (Set-of-Mark `@eN` boxes) and `--grid` (100px coordinate ruler).
+Snapshot the explicit window before each write. `auto` prefers AX, then eligible PID clicks and scrolling, then temporary foreground activation only when necessary (may change Spaces; focus restoration is best effort). A coordinate single click first resolves a unique AX branch. If AX cannot act, try a single PID click without a bundle allowlist. Some apps ignore it. Explicit right or double clicks can also use PID. Never substitute double for single. Verify ordinary AXPress and PID clicks via the resulting UI; do not replay. `key` and `type` require foreground. Use `--mode background` to prohibit activation. For scrolling, `pid_event` means dispatched only: wait and verify the pane before using `--mode activate` for a confirmed no-op away from a boundary. Never replay uncertain actions. Setting `TUKA_MAC_AX_GRANTS` restricts writes to listed AX `bundleID:action` pairs (empty means read-only).
 
 ## Requirements
 
@@ -88,16 +85,10 @@ MAC_CTL="/Applications/Tuka.app/Contents/Helpers/mac-ctl"
 "$MAC_CTL" screenshot --window <WID> -o /tmp/win.png --annotate
 "$MAC_CTL" screenshot --window <WID> -o /tmp/win.png --grid
 
-# True-background L1 click & fill
-"$MAC_CTL" click --window <WID> @e6 --wait-ms 200 --screenshot /tmp/after.png
-"$MAC_CTL" fill --window <WID> @e3 "hello world"
+# Request background-only click & fill
+"$MAC_CTL" click --mode background --window <WID> @e6 --wait-ms 200 --screenshot /tmp/after.png
+"$MAC_CTL" fill --mode background --window <WID> @e3 "hello world"
 
-# Background L2 keyboard shortcut / text
-"$MAC_CTL" key --window <WID> cmd+b
-"$MAC_CTL" type --window <WID> "search text"
-
-# Coordinate click / scroll (relative to window top-left in logical points)
-"$MAC_CTL" click --window <WID> 220 180 --wait-ms 300 --screenshot /tmp/after.png
 "$MAC_CTL" scroll --window <WID> 500 300 --direction down --amount 120
 ```
 
@@ -107,27 +98,19 @@ For `--diff`, first take a full snapshot and keep the same filtering options on 
 
 Use `mac-ctl scroll --window <WID> <rx> <ry> --direction down --amount 120`
 or MCP `mac_scroll` with `direction` and `amount`. Directions `up/down/left/right`
-mean which content to reveal. Amount is a positive integer pixel delta, default 120.
-The controller maps direction to Quartz signs and emits continuous pixel events
-with a complete `began → changed → ended` sequence (no synthetic momentum).
-Splitting preserves every pixel, including amounts below six.
-
-This phased path avoids [Mos's mouse-wheel reversal/smoothing path](https://github.com/Caldis/Mos/blob/master/Mos/ScrollCore/ScrollCore.swift),
-which ignores trackpad-style phased events. Do not compensate for Natural scrolling or Mos in
-the caller. Other event remappers and apps can still alter or ignore injected
-input, so a successful dispatch is not a movement guarantee.
+mean which content to reveal. 120 requests 10% of native scrollbar progress, capped at 25% per action.
 
 The old CLI `--dx/--dy` and MCP `dx/dy` arguments have been removed; callers must
 supply `direction`. Removed arguments are rejected even alongside valid direction
 input, preventing silent execution of an outdated command. Windows `win-ctl` /
 `win_scroll` use the same direction/amount interface, with amount in wheel units
-(120 per notch, range 1–32767), while macOS uses pixel deltas. The controller owns
+(120 per notch, range 1–32767), while macOS uses normalized AX progress or gesture pixels. The controller owns
 the platform-specific sign mapping.
 
 Coordinates are logical points from the window's top-left and must lie inside
 the intended pane. Start with a small scroll and compare visible rows or scrollbar
 position after updates settle. If unchanged, check pane hit-testing and boundaries
-before retrying or explicitly activating the window. Keep user preferences and
+without retrying uncertain writes. Keep user preferences and
 utilities unchanged. Browser automation uses its own semantic interface, e.g.
 `scroll down 300 --selector <verified-container>` for nested panes.
 
@@ -197,6 +180,6 @@ the recommended external-agent configuration.
 
 ## Safety Guardrails
 
-- Every interaction requires an explicit `--window`, `--app`, or `--pid` target (no blind full-screen clicks).
-- Sensitive security & credential apps (`System Settings`, `Keychain Access`, `Passwords`, `1Password`, `Bitwarden`, `KeePassXC`, `SecurityAgent`, `CoreAuthUI`) are blocked by default unless `--allow-sensitive` is explicitly passed.
+- macOS writes require an explicit `--window` and a matching snapshot.
+- Sensitive security & credential apps (`System Settings`, `Keychain Access`, `Passwords`, `1Password`, `Bitwarden`, `KeePassXC`, `SecurityAgent`, `CoreAuthUI`) are blocked in all macOS modes.
 - `AXSecureTextField` password values are always redacted as `<redacted>`.

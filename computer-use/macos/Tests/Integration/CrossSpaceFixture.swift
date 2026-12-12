@@ -31,9 +31,7 @@ func eventRecord(_ event: NSEvent, view: NSView) -> [String: Any] {
     case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp:
         record["clickCount"] = event.clickCount
     case .keyDown, .keyUp:
-        record["keyCode"] = event.keyCode
-        record["flags"] = event.modifierFlags.rawValue
-        record["characters"] = event.characters ?? ""
+        break // Never persist user input.
     default: break
     }
     return record
@@ -88,6 +86,8 @@ final class CrossScrollView: NSScrollView {
 
 final class CrossWindow: NSWindow {
     var keys: [[String: Any]] = []
+    var isCover = false
+    override var canBecomeMain: Bool { !isCover && super.canBecomeMain }
     var discardKeys = false
     override func sendEvent(_ event: NSEvent) {
         if (event.type == .keyDown || event.type == .keyUp), let contentView {
@@ -103,7 +103,14 @@ final class CrossFixture: NSObject, NSApplicationDelegate, NSTableViewDataSource
     let guardWindow: Bool
     let origin: CGPoint
     var window: CrossWindow!
-    var cover: NSWindow?
+    var cover: CrossWindow?
+    let decoy = NSTextField(string: "decoy")
+    var activations = 0
+    var resignations = 0
+    func applicationDidResignActive(_ notification: Notification) { resignations += 1 }
+    var spaceChanges = 0
+    func applicationDidBecomeActive(_ notification: Notification) { activations += 1 }
+    @objc private func changedSpace(_ notification: Notification) { spaceChanges += 1 }
     var timer: Timer?
     var guardMonitor: Any?
     var lastData: Data?
@@ -129,6 +136,8 @@ final class CrossFixture: NSObject, NSApplicationDelegate, NSTableViewDataSource
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(changedSpace(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         window = CrossWindow(contentRect: NSRect(origin: origin, size: NSSize(width: 725, height: 505)),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -138,27 +147,48 @@ final class CrossFixture: NSObject, NSApplicationDelegate, NSTableViewDataSource
         if guardWindow {
             window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 725, height: 505))
             window.contentView?.addSubview(NSTextField(labelWithString: "Disposable full-screen keyboard sink"))
-            guardMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guardMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp]) { [weak self] event in
                 if let self, let content = self.window.contentView {
                     self.window.keys.append(eventRecord(event, view: content))
                 }
                 return nil
             }
             window.makeKeyAndOrderFront(nil)
+            if ProcessInfo.processInfo.environment["STRICT_COVER"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { self.window.orderFrontRegardless() }
+            }
             NSApp.activate(ignoringOtherApps: true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.window.toggleFullScreen(nil) }
+            if ProcessInfo.processInfo.environment["STRICT_FIXTURE_FULLSCREEN"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self.window.toggleFullScreen(nil) }
+            }
         } else {
             configureControls()
             // A normal, nonactivating order call. Do not join all Spaces or request a fullscreen auxiliary window.
             window.orderFrontRegardless()
-            let blocker = NSWindow(contentRect: NSRect(x: origin.x + 5, y: origin.y + 4, width: 150, height: 100),
+            // Establish a main window before ordering the separate key panel.
+            // Neither receiver window activates the application.
+            let crossSpace = ProcessInfo.processInfo.environment["STRICT_FIXTURE_FULLSCREEN"] == "1"
+            if crossSpace { window.makeMain() }
+            let blocker = CrossWindow(contentRect: NSRect(x: origin.x + 5, y: origin.y + 4, width: 150, height: 100),
                                    styleMask: [.titled], backing: .buffered, defer: false)
+            decoy.frame = NSRect(x: 8, y: 30, width: 130, height: 25)
+            blocker.contentView?.addSubview(decoy)
             blocker.isReleasedWhenClosed = false
+            blocker.isCover = crossSpace
             blocker.title = "Cross Space Cover"
             blocker.collectionBehavior = .fullScreenNone
             blocker.orderFrontRegardless()
-            blocker.order(.above, relativeTo: window.windowNumber)
-            cover = blocker
+            // Finish launch ordering before establishing the occlusion baseline.
+            if crossSpace {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    blocker.order(.above, relativeTo: self.window.windowNumber)
+                    self.window.order(.below, relativeTo: blocker.windowNumber)
+                    self.cover = blocker
+                }
+            } else {
+                blocker.order(.above, relativeTo: window.windowNumber)
+                cover = blocker
+            }
         }
         let timer = Timer(timeInterval: 0.012, repeats: true) { [weak self] _ in self?.tick() }
         self.timer = timer
@@ -234,28 +264,13 @@ final class CrossFixture: NSObject, NSApplicationDelegate, NSTableViewDataSource
     }
 
     private func tick() {
-        let request = readJSON(directory.appendingPathComponent("command.json"))
-        if let token = request["token"] as? String, command != token {
-            command = token
-            switch request["action"] as? String {
-            case "regular": NSApp.setActivationPolicy(.regular)
-            case "activate":
-                window.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
-            case "order-cover": cover?.order(.above, relativeTo: window.windowNumber)
-            case "minimize": window.miniaturize(nil)
-            case "hide": NSApp.hide(nil)
-            case "field":
-                window.makeFirstResponder(field)
-                (window.firstResponder as? NSTextView)?.setSelectedRange(NSRange(location: 0, length: 0))
-            default: break
-            }
-        }
+        if getppid() == 1 { NSApp.terminate(nil); return }
         var state: [String: Any] = [
             "pid": getpid(), "wid": window.windowNumber, "cover": cover?.windowNumber ?? 0,
             "full": window.styleMask.contains(.fullScreen), "active": NSApp.isActive,
             "hidden": NSApp.isHidden, "minimized": window.isMiniaturized,
-            "keyWindow": window.isKeyWindow, "keys": window.keys, "command": command, "points": points,
+            "keyWindow": window.isKeyWindow, "keyCount": window.keys.count, "coverKeys": cover?.keys.count ?? 0, "decoyChanged": decoy.stringValue != "decoy",
+            "activations": activations, "resignations": resignations, "spaceChanges": spaceChanges, "command": command, "points": points,
         ]
         if !guardWindow {
             let editor = window.firstResponder as? NSTextView
@@ -264,8 +279,9 @@ final class CrossFixture: NSObject, NSApplicationDelegate, NSTableViewDataSource
             let summary = "Press \(presses)  Check \(checkbox.state.rawValue)  Row \(index)  Scroll \(Int(doc[0])),\(Int(doc[1]))"
             if status.stringValue != summary { status.stringValue = summary }
             state.merge([
-                "button": presses, "check": checkbox.state.rawValue, "checkboxActions": checkboxActions, "text": field.stringValue,
-                "editor": editor?.string ?? "", "hasEditor": editor != nil,
+                "button": presses, "check": checkbox.state.rawValue, "checkboxActions": checkboxActions, "textLength": field.stringValue.count,
+                "testText": field.stringValue.allSatisfy { $0 == "x" },
+                 "hasEditor": editor != nil,
                 "selection": editor.map { [$0.selectedRange().location, $0.selectedRange().length] } ?? [],
                 "commits": textCommits, "row": index, "documentXY": doc,
                 "scrollFrame": [scroll.documentVisibleRect.width, scroll.documentVisibleRect.height],

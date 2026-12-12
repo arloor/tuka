@@ -76,21 +76,18 @@ struct CLIParser {
 
     func selector() -> WindowSelector {
         WindowSelector(
-            windowId: int("--window", "-w").map { UInt32($0) },
+            windowId: string("--window", "-w").flatMap { UInt32($0) },
             app: string("--app", "-a"),
             title: string("--title", "-t"),
-            pid: int("--pid").map { Int32($0) }
+            pid: string("--pid").flatMap { Int32($0) }
         )
     }
 
     func actionOptions() -> ActionOptions {
-        let modeStr = string("--mode") ?? (has("--background") ? "background" : (has("--activate") ? "activate" : "auto"))
+        let modeStr = string("--mode") ?? (has("--background") ? "background" : "auto")
         let mode = RequestedMode(rawValue: modeStr) ?? .auto
-        let restoreFocus = !has("--no-restore-focus")
         return ActionOptions(
             mode: mode,
-            restoreFocus: restoreFocus,
-            allowSensitive: has("--allow-sensitive"),
             waitMs: int("--wait-ms", "--wait") ?? 150,
             screenshotOut: string("--screenshot"),
             annotateScreenshot: has("--annotate"),
@@ -101,42 +98,22 @@ struct CLIParser {
 
 func printUsage() {
     let usage = """
-    mac-ctl — Background-first macOS Computer Use Controller (CLI + MCP)
+    mac-ctl — Strict background macOS Computer Use Controller (CLI + MCP)
 
     USAGE:
-      mac-ctl restore-focus --pid <previousPid>
       mac-ctl doctor
-      mac-ctl show (--window <id> | --app <name> | --pid <pid>) [--title <substr>] [--no-restore-focus]
       mac-ctl windows [--app <name>] [--title <substr>] [--pid <pid>] [--on-screen]
       mac-ctl snapshot --window <id> | --app <name> [--max-nodes N] [--max-depth N] [--interactive|--no-text] [--bounds] [--query <substr>] [--diff]
       mac-ctl screenshot --window <id> | --app <name> -o <path.png> [--annotate] [--grid] [--retina]
-      mac-ctl click --window <id> | --app <name> (<@eN> | <rx> <ry>) [--right] [--double] [--mode auto|background|activate] [--no-restore-focus] [--wait-ms N] [--screenshot <path>]
-        click mode: auto tries AX first; background uses verified AX row selection or window-targeted mouse events without activation.
-      mac-ctl fill --window <id> | --app <name> <@eN> <text> [--mode auto|background|activate] [--wait-ms N] [--screenshot <path>]
-      mac-ctl key --window <id> | --app <name> <combo> [--mode auto|background|activate] [--wait-ms N] [--screenshot <path>]
-      mac-ctl type --window <id> | --app <name> <text> [--mode auto|background|activate] [--wait-ms N] [--screenshot <path>]
-      mac-ctl scroll --window <id> | --app <name> <rx> <ry> --direction up|down|left|right [--amount <px>] [--mode auto|background|activate]
-      mac-ctl mcp                                  # Start stdio JSON-RPC 2.0 MCP server
-      mac-ctl overlay [--idle-timeout <sec>]       # Run click-through floating virtual cursor overlay
+      mac-ctl capabilities | mcp
+      mac-ctl click --window <id> <@eN | rx ry> [--right] [--double]
+      mac-ctl key --window <id> <chord>
+      mac-ctl type --window <id> <text>
+      mac-ctl fill --window <id> <@eN> <text>
+      mac-ctl scroll --window <id> <rx> <ry> --direction up|down|left|right [--amount N]
 
-    OUTPUT: compact text for agents (including errors).
-
-    VISIBILITY: Read-only snapshot/screenshot work directly on hidden/minimized/offscreen/other-Space windows without show or Space switching. After show_failed/window_other_space with snapshot nodes, never repeat show; read the tree. Try Chinese and English --query identifiers (香港, hongkong, account from URL/Header).
-    [other-space] auto/background can verify fill @eN, single left click @eN on table rows or readable state controls, and scroll when the native AXScrollArea has an axis-matching AXScrollBar.
-    GPUI virtual-list scroll, stateless buttons, coordinate clicks, right/double clicks, key and type return window_other_space. Read back uncertain AX results before retrying. To switch, run show --window <WID> --no-restore-focus once, keep previousPid, finish the segment, then run restore-focus --pid <previousPid>. The daemon returns outstanding focus at run end, including partial/timeout/cancellation/error; direct CLI/MCP callers restore it themselves.
-    Explicit --mode activate can cross Spaces, wait for stable geometry and active focus, then restore focus by default. Hidden/minimized/same-Space offscreen/tray input still requires show first. Unhide/unminimize may reveal other-Space state.
-      show restores the user's focus by default. A successful PID dispatch does not prove the control acted.
-      Some AppKit views reject first mouse; pointer delivery may reorder background windows.
-
-    SCROLL: rx/ry are logical points from the window's top-left, inside the target pane.
-      Prefer --direction: down reveals lower content, right reveals content to the right.
-      --amount is a positive integer pixel delta (default 120). Directional input sends
-      began/changed/ended pixel events, avoiding Mos's mouse-wheel reversal/smoothing.
-      Direction is required. Try amount 120, then verify the pane moved; ok confirms dispatch only.
-      Integer splitting preserves the full delta, including amounts below 6.
-
-    GLOBAL FLAGS:
-      --allow-sensitive    Allow interacting with blocked security/settings apps
+    Snapshot first. AX first, then eligible PID clicks/scrolls, temporary activation last. Verify effects; never replay uncertain clicks.
+    --mode auto|background|activate. 120 requests 10% via AX or 120 pixels via events.
     """
     print(usage)
 }
@@ -155,15 +132,6 @@ struct MacCtlMain {
             exit(0)
         }
 
-        if subcommand == "overlay" {
-            let parsed = CLIParser(Array(raw.dropFirst()))
-            let timeout = Double(parsed.int("--idle-timeout") ?? 180)
-            MainActor.assumeIsolated {
-                CursorOverlayHost.run(idleTimeoutSeconds: timeout)
-            }
-            exit(0)
-        }
-
         Task {
             await runAsyncCommand(subcommand: subcommand, args: Array(raw.dropFirst()))
             exit(0)
@@ -172,7 +140,7 @@ struct MacCtlMain {
     }
 
     private static func runAsyncCommand(subcommand: String, args: [String]) async {
-        if subcommand == "mcp" {
+        if subcommand == "mcp" && args.isEmpty {
             await McpServer.runStdioLoop()
             return
         }
@@ -180,7 +148,10 @@ struct MacCtlMain {
         let parsed = CLIParser(args)
 
         do {
+            try BackgroundPolicy.validate(args)
             switch subcommand {
+            case "capabilities": print("background-first-v4")
+            case "show", "restore-focus", "overlay": throw BackgroundPolicy.denied
             case "doctor":
                 let res = Engine.doctor()
                 print(OutputFormatter.formatDoctor(res))
@@ -190,21 +161,11 @@ struct MacCtlMain {
                 let list = Engine.listWindows(
                     app: parsed.string("--app", "-a"),
                     title: parsed.string("--title", "-t"),
-                    pid: parsed.int("--pid").map { Int32($0) },
+                    pid: parsed.string("--pid").flatMap { Int32($0) },
                     includeOffScreen: !parsed.has("--on-screen")
                 )
                 print(OutputFormatter.formatWindows(list, windowlessApps: parsed.has("--on-screen") || parsed.string("--title", "-t") != nil ? [] :
-                    WindowManager.windowlessApps(app: parsed.string("--app", "-a"), pid: parsed.int("--pid").map { Int32($0) })))
-
-            case "restore-focus":
-                guard let rawPid = parsed.string("--pid"), let pid = Int32(rawPid), pid > 0 else {
-                    throw MacCtlError("invalid_argument", "restore-focus 需要 --pid <正整数>。")
-                }
-                print(try await Engine.restoreFocus(pid: pid))
-
-            case "show":
-                let result = try await Engine.show(selector: parsed.selector(), restoreFocus: !parsed.has("--no-restore-focus"), allowSensitive: parsed.has("--allow-sensitive"))
-                print(OutputFormatter.formatAction(result))
+                    WindowManager.windowlessApps(app: parsed.string("--app", "-a"), pid: parsed.string("--pid").flatMap { Int32($0) })))
 
             case "snapshot":
                 let useDiff = parsed.has("--diff")
@@ -213,7 +174,7 @@ struct MacCtlMain {
                     maxNodes: parsed.int("--max-nodes") ?? 250,
                     maxDepth: parsed.int("--max-depth") ?? 16,
                     includeStaticText: !parsed.has("--no-text", "--interactive"),
-                    allowSensitive: parsed.has("--allow-sensitive")
+                    allowSensitive: false
                 )
                 let fmtOpts = SnapshotFormatOptions(
                     withBounds: parsed.has("--bounds", "--with-bounds"),
@@ -233,37 +194,27 @@ struct MacCtlMain {
                     retina: parsed.has("--retina"),
                     annotate: parsed.has("--annotate"),
                     grid: parsed.has("--grid"),
-                    allowSensitive: parsed.has("--allow-sensitive")
+                    allowSensitive: false
                 )
                 print(OutputFormatter.formatScreenshot(res))
 
+            case "key", "type":
+                guard parsed.positionals.count == 1 else { throw MacCtlError("invalid_argument", "需要一个输入参数。") }
+                let res = try await Engine.keyboard(selector: parsed.selector(), value: parsed.positionals[0], key: subcommand == "key", options: parsed.actionOptions())
+                print(OutputFormatter.formatAction(res))
+
             case "click":
-                let pos = parsed.positionals
-                let res: ActionResult
-                if pos.count == 1 && pos[0].hasPrefix("@") {
-                    res = try await Engine.click(
-                        selector: parsed.selector(),
-                        ref: pos[0],
-                        rightButton: parsed.has("--right"),
-                        doubleClick: parsed.has("--double"),
-                        options: parsed.actionOptions()
-                    )
-                } else if pos.count >= 2, let rx = Double(pos[0]), let ry = Double(pos[1]) {
-                    res = try await Engine.click(
-                        selector: parsed.selector(),
-                        rx: rx,
-                        ry: ry,
-                        rightButton: parsed.has("--right"),
-                        doubleClick: parsed.has("--double"),
-                        options: parsed.actionOptions()
-                    )
-                } else {
-                    throw MacCtlError("invalid_argument", "用法：mac-ctl click --window <id> (<@eN> | <rx> <ry>)")
+                let args = parsed.positionals
+                guard (args.count == 1 && args[0].hasPrefix("@")) || (args.count == 2 && args.allSatisfy({ Double($0) != nil })) else {
+                    throw MacCtlError("invalid_argument", "需要 @eN 或 rx ry。")
                 }
+                let res = try await Engine.click(selector: parsed.selector(), ref: args.count == 1 ? args[0] : nil,
+                    rx: args.count == 2 ? Double(args[0]) : nil, ry: args.count == 2 ? Double(args[1]) : nil,
+                    rightButton: parsed.has("--right"), doubleClick: parsed.has("--double"), options: parsed.actionOptions())
                 print(OutputFormatter.formatAction(res))
 
             case "fill":
-                guard parsed.positionals.count >= 2 else {
+                guard parsed.positionals.count == 2 else {
                     throw MacCtlError("invalid_argument", "用法：mac-ctl fill --window <id> <@eN> <text>")
                 }
                 let res = try await Engine.fill(
@@ -274,34 +225,12 @@ struct MacCtlMain {
                 )
                 print(OutputFormatter.formatAction(res))
 
-            case "key":
-                guard let combo = parsed.positionals.first else {
-                    throw MacCtlError("invalid_argument", "用法：mac-ctl key --window <id> <combo>")
-                }
-                let res = try await Engine.key(
-                    selector: parsed.selector(),
-                    combo: combo,
-                    options: parsed.actionOptions()
-                )
-                print(OutputFormatter.formatAction(res))
-
-            case "type":
-                guard let text = parsed.positionals.first else {
-                    throw MacCtlError("invalid_argument", "用法：mac-ctl type --window <id> <text>")
-                }
-                let res = try await Engine.typeText(
-                    selector: parsed.selector(),
-                    text: text,
-                    options: parsed.actionOptions()
-                )
-                print(OutputFormatter.formatAction(res))
-
             case "scroll":
-                guard parsed.positionals.count >= 2,
+                guard parsed.positionals.count == 2,
                       let rx = Double(parsed.positionals[0]),
                       let ry = Double(parsed.positionals[1])
                 else {
-                    throw MacCtlError("invalid_argument", "用法：mac-ctl scroll --window <id> <rx> <ry> --direction up|down|left|right [--amount <px>]")
+                    throw MacCtlError("invalid_argument", "用法：mac-ctl scroll --window <id> <rx> <ry> --direction up|down|left|right [--amount <N>]")
                 }
                 if parsed.has("--dx") || parsed.has("--dy") {
                     throw MacCtlError("invalid_argument", "--dx/--dy 已移除，请使用 --direction 和 --amount。")

@@ -194,6 +194,7 @@ public struct SnapshotFormatOptions: Sendable {
 }
 
 public struct SnapshotResult: Codable, Equatable, Sendable {
+    var processStartMicros: UInt64?
     public var window: WindowInfo
     public var nodeCount: Int
     public var truncated: Bool

@@ -48,6 +48,10 @@ flowchart TB
     Ext -- "tukad browser run / tukad computer-use run|mcp" --> HTTP
 ```
 
+### macOS 原生电脑操控
+
+`computer_agent` 隔离快照与视觉回读，`tukad` 串行调用 `mac-ctl` 并在写前校验能力版本。CLI 与原生 MCP 共用 Swift `Engine`；只读使用 AX / ScreenCaptureKit，写入按动作选择 AX、定向进程事件或临时激活。详见[分层架构与失败语义](background-automation.md)。
+
 ### Sidecar 安全握手与单实例保护
 
 - **单实例文件锁**：桌面端通过 `<data_dir>/desktop.lock` 持有 OS 级独占锁（并写入 `desktop.pid`），重复启动会自动激活已有窗口；开发调试时可通过指定独立 `TUKA_DATA_DIR` 或 `TUKA_ALLOW_MULTI_INSTANCE=1` 并行运行。

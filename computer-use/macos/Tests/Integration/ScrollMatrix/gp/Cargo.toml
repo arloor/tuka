@@ -1,0 +1,14 @@
+[package]
+name="gp-check"
+version="0.1.0"
+edition="2024"
+[dependencies]
+async-io="2"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "runtime_shaders"] }
+[profile.dev]
+debug=0
+
+[[bin]]
+name = "switch-check"
+path = "src/switch.rs"

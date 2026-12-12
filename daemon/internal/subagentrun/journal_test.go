@@ -15,3 +15,10 @@ func TestJournalWriteFailure(t *testing.T) {
 		t.Fatal("journal write failure must not be silently reported as complete")
 	}
 }
+
+func TestPrefixedMacInputRedaction(t *testing.T) {
+	args := []string{" mac-ctl ", "fill", "@e1", "example input"}
+	if got := CLIArgs(args); len(got) != 3 || got[2] != "<redacted>" || !PrivateCLIOutput(args) {
+		t.Fatal("unredacted prefixed fill")
+	}
+}

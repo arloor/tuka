@@ -73,8 +73,8 @@
 - **完整可审计证据**：每次调用在独立隔离的 `tukad --automation-worker` 进程中运行，原生 ADK 子会话落盘 SQLite，运行日志与截图保存在 `<data_dir>/browser-runs/.../events.jsonl` 与 `screenshots/`，密钥绝不传入 worker；桌面端、Web 端与 Android 端均可实时查看执行步骤与截图。
 
 ### 6. 后台优先的原生桌面电脑操控（`computer_agent`）
-- **跨平台原生控制器**：内置 Windows Rust 控制器 `win-ctl.exe`（Win32 / UI Automation / `PrintWindow` / Per-Monitor DPI v2）与 macOS Swift 控制器 `mac-ctl`（`AXUIElement` / `ScreenCaptureKit` / `CGEvent.postToPid`）。
-- **三层后台优先策略**：优先 **L1 UIA/AX 语义动作**与 **L2 窗口/进程后台事件**，不抢前台、不移鼠标；仅在自绘 GPU/Canvas 等必要场景下触发 **L3 短时激活并自动恢复原有焦点**。
+- **跨平台原生控制器**：内置 Windows Rust 控制器 `win-ctl.exe`（Win32 / UI Automation / `PrintWindow` / Per-Monitor DPI v2）与 macOS Swift 控制器 `mac-ctl`（`AXUIElement` / `ScreenCaptureKit`）。
+- **后台策略**：macOS 优先 AX，[部分点击和滚动](docs/background-automation.md)可使用 PID 定向事件，最后才临时激活；`--mode background` 禁止激活。Windows 保留 UIA、窗口事件及显式短时激活。
 - **安全护栏**：强制显式指定目标窗口/应用，默认拦截 `1Password`、`Keychain Access`、`System Settings` 等敏感凭证应用，密码字段自动脱敏为 `<redacted>`。
 
 ### 7. 飞书长连接、定时任务与本地长期记忆

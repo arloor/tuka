@@ -1,0 +1,415 @@
+{
+  "date": "2026-12-12",
+  "strictAX": {
+    "same": {
+      "actions": 60,
+      "samples": 2151
+    },
+    "full": {
+      "actions": 60,
+      "samples": 2117
+    }
+  },
+  "historicalScroll": [
+    {
+      "mode": "physical",
+      "case": "appkit-AX",
+      "success": 3,
+      "rejected": 0,
+      "end": 810,
+      "samples": 177
+    },
+    {
+      "mode": "physical",
+      "case": "appkit-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 581,
+      "samples": 168
+    },
+    {
+      "mode": "physical",
+      "case": "electron-AX",
+      "success": 0,
+      "rejected": 3,
+      "end": 0,
+      "samples": 130
+    },
+    {
+      "mode": "physical",
+      "case": "electron-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 360,
+      "samples": 172
+    },
+    {
+      "mode": "physical",
+      "case": "gpui-AX",
+      "success": 0,
+      "rejected": 3,
+      "end": 0,
+      "samples": 118
+    },
+    {
+      "mode": "physical",
+      "case": "gpui-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 360,
+      "samples": 163
+    },
+    {
+      "mode": "physical",
+      "case": "swiftui-AX",
+      "success": 3,
+      "rejected": 0,
+      "end": 810,
+      "samples": 185
+    },
+    {
+      "mode": "physical",
+      "case": "swiftui-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 630,
+      "samples": 172
+    },
+    {
+      "mode": "virtual",
+      "case": "appkit-AX",
+      "success": 3,
+      "rejected": 0,
+      "end": 810,
+      "samples": 180
+    },
+    {
+      "mode": "virtual",
+      "case": "appkit-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 627,
+      "samples": 170
+    },
+    {
+      "mode": "virtual",
+      "case": "electron-AX",
+      "success": 0,
+      "rejected": 3,
+      "end": 0,
+      "samples": 131
+    },
+    {
+      "mode": "virtual",
+      "case": "electron-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 360,
+      "samples": 176
+    },
+    {
+      "mode": "virtual",
+      "case": "gpui-AX",
+      "success": 0,
+      "rejected": 3,
+      "end": 0,
+      "samples": 118
+    },
+    {
+      "mode": "virtual",
+      "case": "gpui-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 360,
+      "samples": 164
+    },
+    {
+      "mode": "virtual",
+      "case": "swiftui-AX",
+      "success": 3,
+      "rejected": 0,
+      "end": 810,
+      "samples": 186
+    },
+    {
+      "mode": "virtual",
+      "case": "swiftui-PID",
+      "success": 3,
+      "rejected": 0,
+      "end": 646,
+      "samples": 173
+    }
+  ],
+  "extended": [
+    {
+      "mode": "physical",
+      "case": "appkit-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 179,
+      "maxGapMs": 20.99
+    },
+    {
+      "mode": "physical",
+      "case": "appkit-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 635,
+      "samples": 170,
+      "maxGapMs": 23.42
+    },
+    {
+      "mode": "physical",
+      "case": "electron-AX",
+      "result": "unsupported",
+      "rows": 3,
+      "end": 0,
+      "samples": 130,
+      "maxGapMs": 24.29
+    },
+    {
+      "mode": "physical",
+      "case": "electron-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 360,
+      "samples": 177,
+      "maxGapMs": 23.51
+    },
+    {
+      "mode": "physical",
+      "case": "gpui-AX",
+      "result": "unsupported",
+      "rows": 3,
+      "end": 0,
+      "samples": 118,
+      "maxGapMs": 28.02
+    },
+    {
+      "mode": "physical",
+      "case": "gpui-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 360,
+      "samples": 166,
+      "maxGapMs": 25.03
+    },
+    {
+      "mode": "physical",
+      "case": "swiftui-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 183,
+      "maxGapMs": 23.62
+    },
+    {
+      "mode": "physical",
+      "case": "swiftui-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 625,
+      "samples": 173,
+      "maxGapMs": 28.66
+    },
+    {
+      "mode": "physical",
+      "case": "gpui-switch",
+      "result": "toggle_true_false_true",
+      "rows": 4,
+      "end": null,
+      "samples": 213,
+      "maxGapMs": 21.88
+    },
+    {
+      "mode": "windows",
+      "case": "appkit-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 181,
+      "maxGapMs": 23.89
+    },
+    {
+      "mode": "windows",
+      "case": "appkit-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 638,
+      "samples": 171,
+      "maxGapMs": 25.85
+    },
+    {
+      "mode": "panes",
+      "case": "appkit-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 180,
+      "maxGapMs": 22.63
+    },
+    {
+      "mode": "panes",
+      "case": "appkit-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 592,
+      "samples": 172,
+      "maxGapMs": 24.57
+    },
+    {
+      "mode": "covered",
+      "case": "appkit-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 618,
+      "samples": 168,
+      "maxGapMs": 28.3
+    },
+    {
+      "mode": "covered",
+      "case": "gpui-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 360,
+      "samples": 164,
+      "maxGapMs": 23.4
+    },
+    {
+      "mode": "covered",
+      "case": "swiftui-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 632,
+      "samples": 176,
+      "maxGapMs": 23.4
+    },
+    {
+      "mode": "covered",
+      "case": "electron-PID",
+      "result": "no_motion",
+      "rows": 1,
+      "end": 0,
+      "samples": 195,
+      "maxGapMs": 25.19
+    },
+    {
+      "mode": "covered",
+      "case": "appkit-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 183,
+      "maxGapMs": 24.78
+    },
+    {
+      "mode": "covered",
+      "case": "swiftui-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 184,
+      "maxGapMs": 24.87
+    },
+    {
+      "mode": "covered",
+      "case": "electron-AX",
+      "result": "unsupported",
+      "rows": 3,
+      "end": 0,
+      "samples": 130,
+      "maxGapMs": 30.06
+    },
+    {
+      "mode": "covered",
+      "case": "gpui-AX",
+      "result": "unsupported",
+      "rows": 3,
+      "end": 0,
+      "samples": 118,
+      "maxGapMs": 22.0
+    },
+    {
+      "mode": "full",
+      "case": "appkit-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 636,
+      "samples": 170,
+      "maxGapMs": 22.46
+    },
+    {
+      "mode": "full",
+      "case": "electron-PID",
+      "result": "no_motion",
+      "rows": 1,
+      "end": 0,
+      "samples": 191,
+      "maxGapMs": 24.61
+    },
+    {
+      "mode": "full",
+      "case": "gpui-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 360,
+      "samples": 160,
+      "maxGapMs": 24.51
+    },
+    {
+      "mode": "full",
+      "case": "swiftui-PID",
+      "result": "moved",
+      "rows": 3,
+      "end": 642,
+      "samples": 174,
+      "maxGapMs": 21.7
+    },
+    {
+      "mode": "full",
+      "case": "appkit-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 178,
+      "maxGapMs": 23.93
+    },
+    {
+      "mode": "full",
+      "case": "gpui-AX",
+      "result": "snapshot_identity_missing",
+      "rows": 0,
+      "end": null,
+      "samples": 36,
+      "maxGapMs": 20.69
+    },
+    {
+      "mode": "full",
+      "case": "swiftui-AX",
+      "result": "moved",
+      "rows": 3,
+      "end": 810,
+      "samples": 182,
+      "maxGapMs": 23.55
+    },
+    {
+      "mode": "full",
+      "case": "electron-AX",
+      "result": "snapshot_identity_missing",
+      "rows": 0,
+      "end": null,
+      "samples": 36,
+      "maxGapMs": 23.69
+    },
+    {
+      "mode": "stress",
+      "case": "gpui-PID",
+      "result": "moved",
+      "rows": 100,
+      "end": 12000,
+      "samples": 4331,
+      "maxGapMs": 23.17
+    }
+  ]
+}

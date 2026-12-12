@@ -724,7 +724,7 @@ func TestOverlaySessionStartsLazilyOnActionAndClosesCleanly(t *testing.T) {
 	startCount := 0
 	var handle *fakeOverlayHandle
 	mgr := NewManager(ManagerConfig{
-		goos: "darwin",
+		goos: "windows",
 		startOverlayFn: func(_ context.Context, _ string) (overlayHandle, error) {
 			startCount++
 			handle = &fakeOverlayHandle{addr: "127.0.0.1:51234"}

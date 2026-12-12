@@ -77,18 +77,6 @@ public enum Accessibility {
         return try? JSONDecoder().decode(SnapshotResult.self, from: data)
     }
 
-    /// Container roles that should never be pressed as a substitute for a coordinate click.
-    private static let nonPressableContainerRoles: Set<String> = [
-        "AXWindow",
-        "AXApplication",
-        "AXScrollArea",
-        "AXWebArea",
-        "AXSplitGroup",
-        "AXToolbar",
-        "AXSheet",
-        "AXDialog",
-    ]
-
     /// Requests Electron/Chromium applications to expose their Accessibility tree on demand.
     /// Non-Electron apps safely ignore this attribute with `.attributeUnsupported`.
     @discardableResult
@@ -100,6 +88,7 @@ public enum Accessibility {
     /// assigns stable `@e1`, `@e2`... references, and caches them for subsequent commands.
     public static func snapshot(
         window: WindowInfo,
+        cache: Bool = true,
         maxNodes: Int = 250,
         maxDepth: Int = 16,
         includeStaticText: Bool = true
@@ -107,6 +96,7 @@ public enum Accessibility {
         try Permissions.requireUnlockedSession()
         try Permissions.requireAccessibility()
         let appEl = AXUIElementCreateApplication(window.pid)
+        let capturedStart = BackgroundPolicy.processStartMicros(window.pid)
         let enabledManual = enableManualAccessibility(appEl: appEl)
         var winElOpt = findAXWindow(appEl: appEl, target: window)
         if winElOpt == nil && enabledManual && window.isOnScreen {
@@ -115,16 +105,17 @@ public enum Accessibility {
         }
         guard let winEl = winElOpt else {
             let note = window.isOnScreen
-                ? "未获取到该窗口的 AXUIElement 节点（可能是自绘 GPU 窗口或窗口尚未暴露辅助功能树），请结合 `screenshot --grid` 使用坐标操作。"
-                : "该窗口当前处于离屏状态（可能位于其他桌面空间/全屏空间或已最小化/隐藏），macOS 辅助功能 API 无法直接读取其控件树；建议先切到对应桌面空间，或结合 `screenshot --grid` 查看。"
-            let empty = SnapshotResult(
+                ? "未获取到该窗口的 AXUIElement 节点（可能是自绘 GPU 窗口或窗口尚未暴露辅助功能树），请结合 `screenshot --grid` 只读查看。"
+                : "该窗口当前处于离屏状态（可能位于其他桌面空间/全屏空间或已最小化/隐藏），macOS 辅助功能 API 无法直接读取其控件树；结合 `screenshot --grid` 查看。"
+            var empty = SnapshotResult(
                 window: window,
                 nodeCount: 0,
                 truncated: false,
                 nodes: [],
                 note: note
             )
-            saveSnapshot(empty)
+            empty.processStartMicros = capturedStart
+            if cache { saveSnapshot(empty) }
             return empty
         }
 
@@ -227,134 +218,114 @@ public enum Accessibility {
         }
 
         let note: String? = nodes.isEmpty
-            ? "该窗口未暴露交互式 AX 控件节点（常见于 Metal/Canvas/GPUI 自绘界面），建议搭配 `screenshot --grid` 使用坐标点击或 `key` 快捷键。"
+            ? "该窗口未暴露交互式 AX 控件节点（常见于 Metal/Canvas/GPUI 自绘界面），可用 `screenshot --grid` 只读查看。"
             : nil
 
-        let result = SnapshotResult(
+        var result = SnapshotResult(
             window: window,
             nodeCount: nodes.count,
             truncated: truncated,
             nodes: nodes,
             note: note
         )
-        saveSnapshot(result)
+        // CG identity also binds PID events for windows without an AX tree.
+        // Ref and scrollbar resolution independently require an exact AX window.
+        result.processStartMicros = capturedStart
+        if cache { saveSnapshot(result) }
         return result
     }
 
-    /// Resolves a `@eN` reference from cached snapshot (refreshing once if needed) to both its metadata and live AXUIElement.
-    public static func resolveRef(
-        _ ref: String,
-        window: WindowInfo
-    ) throws -> (node: AxNode, element: AXUIElement) {
-        try Permissions.requireAccessibility()
-        let normalized = ref.hasPrefix("@") ? ref : "@\(ref)"
-        var cached = loadSnapshot(windowId: window.windowId)
-        if cached == nil {
-            cached = try snapshot(window: window)
-        }
-        guard let snap = cached, let node = snap.nodes.first(where: { $0.ref == normalized }) else {
-            throw MacCtlError(
-                "ref_not_found",
-                "未找到控件引用 \(normalized)。请先对 windowId=\(window.windowId) 执行 `mac-ctl snapshot`。"
-            )
-        }
-
-        let appEl = AXUIElementCreateApplication(window.pid)
-        _ = enableManualAccessibility(appEl: appEl)
-        guard let winEl = findAXWindow(appEl: appEl, target: window, requireMatchingFrame: window.isOtherSpace) else {
-            throw MacCtlError("ax_window_not_found", "无法定位窗口的 AXUIElement 根节点。")
-        }
-
-        // Fast path: follow stored child-index path and verify role matches.
-        if let direct = elementAtPath(winEl, path: node.axPath) {
-            let liveRole = stringAttr(direct, kAXRoleAttribute) ?? ""
-            let liveTitle = cleanText(stringAttr(direct, kAXTitleAttribute))
-            if liveRole == node.role && (node.title == nil || liveTitle == node.title)
-                && (!window.isOtherSpace || matchesCrossSpaceReference(direct, node: node, window: window)) {
-                return (node, direct)
-            }
-        }
-
-        // Fallback: search live tree for matching (role, title/description, nearest frame).
-        if let matched = findMatchingElement(winEl: winEl, targetNode: node, window: window) {
-            return (node, matched)
-        }
-
-        throw MacCtlError(
-            "stale_ref",
-            "控件 \(normalized) (\(node.role) \(node.title ?? "")) 在界面中已失效，请重新运行 `snapshot`。"
-        )
+    static func windowID(_ element: AXUIElement) -> UInt32? {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
+        let getID = unsafeBitCast(symbol, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<UInt32>) -> Int32).self)
+        var id: UInt32 = 0
+        return getID(element, &id) == 0 ? id : nil
     }
 
-    /// Performs true background semantic press (`AXPress`, fallback `AXConfirm` / `AXPick`).
-    public static func performPress(element: AXUIElement) -> Bool {
-        if selectRow(containing: element) { return true }
-        let role = stringAttr(element, kAXRoleAttribute) ?? ""
-        let stateful = ["AXCheckBox", "AXSwitch", "AXRadioButton", "AXToggleButton"].contains(role)
-        let before = cleanValue(element)
-        let actions = actionNames(element)
-        let action = ["AXPress", "AXConfirm", "AXPick", "AXOpen"].first(where: actions.contains) ?? "AXPress"
-        guard AXUIElementPerformAction(element, action as CFString) == .success else { return false }
-        // Only observable stateful controls may be retried. A stateless button can
-        // launch asynchronous work; retrying it merely because no value changed is unsafe.
-        if stateful, let before {
-            usleep(40_000)
-            return cleanValue(element) != before
-        }
-        return true
-    }
-
-    static func selectRow(containing element: AXUIElement) -> Bool {
-        selectTableRow(containing: element) == true
-    }
-
-    /// nil means this reference did not address a table or outline row.
-    private static func selectTableRow(containing element: AXUIElement) -> Bool? {
-        var current: AXUIElement? = element
-        for _ in 0..<8 {
-            guard let row = current else { break }
-            let role = stringAttr(row, kAXRoleAttribute) ?? ""
-            if role == "AXRow" {
-                var ancestor = parentElement(row)
-                for _ in 0..<5 {
-                    guard let container = ancestor else { break }
-                    if ["AXTable", "AXOutline"].contains(stringAttr(container, kAXRoleAttribute) ?? "") {
-                        if boolAttr(row, kAXSelectedAttribute) == true { return true }
-                        guard AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue) == .success else { return false }
-                        return boolAttr(row, kAXSelectedAttribute) == true
-                    }
-                    ancestor = parentElement(container)
-                }
-                return nil
-            }
-            if role == "AXWindow" { break }
-            current = parentElement(row)
-        }
-        return nil
+    // Never regenerate a missing reference or substitute the nearest similar control.
+    static func resolveRef(_ ref: String, snapshot: SnapshotResult) throws -> (AxNode, AXUIElement) {
+        let window = snapshot.window
+        let app = AXUIElementCreateApplication(window.pid)
+        guard let node = snapshot.nodes.first(where: { $0.ref == ref }), node.enabled, node.role != "AXSecureTextField",
+              let root = findAXWindow(appEl: app, target: window, requireMatchingFrame: true),
+              windowID(root) == window.windowId,
+              let element = elementAtPath(root, path: node.axPath), owningWindow(of: element) == root,
+              boolAttr(element, kAXEnabledAttribute) != false,
+              stringAttr(element, kAXRoleAttribute) == node.role,
+              stringAttr(element, kAXSubroleAttribute) == node.subrole, node.subrole != "AXSecureTextField",
+              cleanText(stringAttr(element, kAXTitleAttribute)) == node.title,
+              (cleanText(stringAttr(element, kAXDescriptionAttribute)) ?? cleanText(stringAttr(element, kAXHelpAttribute))) == node.description,
+              cleanValue(element) == node.value, matchesCrossSpaceReference(element, node: node, window: window)
+        else { throw MacCtlError("stale_ref", "控件已失效，请重新读取 snapshot。") }
+        return (node, element)
     }
 
     static let crossSpacePressRoles: Set<String> = [
         "AXCheckBox", "AXSwitch", "AXRadioButton", "AXDisclosureTriangle", "AXTab", "AXRow", "AXToggleButton",
     ]
 
-    static func performCrossSpaceClick(element: AXUIElement) async throws -> Bool {
-        if let selected = selectTableRow(containing: element) { return selected }
+    // A label inside a button may be the deepest node. Never guess between overlapping siblings.
+    static func clickNode(at point: CGPoint, nodes: [AxNode]) throws -> AxNode? {
+        let hits = nodes.filter { node in
+            let f = node.frame
+            return CGRect(x: f.x, y: f.y, width: f.w, height: f.h).contains(point)
+        }
+        guard let leaf = hits.max(by: { $0.axPath.count < $1.axPath.count }) else { return nil }
+        guard hits.allSatisfy({ leaf.axPath.starts(with: $0.axPath) }) else { throw BackgroundPolicy.ambiguous }
+        guard hits.allSatisfy({ $0.enabled && $0.role != "AXSecureTextField" && $0.subrole != "AXSecureTextField" })
+        else { throw BackgroundPolicy.denied }
+        return hits.filter { interactiveRoles.contains($0.role) || crossSpacePressRoles.contains($0.role) || $0.actions.contains(kAXPressAction) }
+            .max(by: { $0.axPath.count < $1.axPath.count })
+    }
+
+    // nil means no write was attempted; errors after AXPress must never trigger a second click.
+    static func clickIfSupported(element: AXUIElement, target: BackgroundTarget) async throws -> String? {
         let role = stringAttr(element, kAXRoleAttribute) ?? ""
-        guard crossSpacePressRoles.contains(role),
-              boolAttr(element, kAXEnabledAttribute) != false,
-              actionNames(element).contains(kAXPressAction) else { return false }
+        if role == kAXButtonRole && !target.axOnly && actionNames(element).contains(kAXPressAction) {
+            try target.check()
+            guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else {
+                throw BackgroundPolicy.unknown
+            }
+            return "AXPress dispatched; verify effect"
+        }
+        do {
+            try await performVerifiedClick(element: element, target: target)
+            return "AX state verified"
+        } catch let error as MacCtlError where error == BackgroundPolicy.unsupported {
+            return nil
+        }
+    }
+
+    private static func performVerifiedClick(element: AXUIElement, target: BackgroundTarget) async throws {
+        let role = stringAttr(element, kAXRoleAttribute) ?? ""
+        guard boolAttr(element, kAXEnabledAttribute) != false else { throw BackgroundPolicy.unsupported }
+        if role == "AXRow" {
+            guard let selected = boolAttr(element, kAXSelectedAttribute), isSettable(element, kAXSelectedAttribute),
+                  let parent = parentElement(element), ["AXTable", "AXOutline"].contains(stringAttr(parent, kAXRoleAttribute) ?? "")
+            else { throw BackgroundPolicy.unsupported }
+            if selected { return }
+            try target.check()
+            _ = AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+            for _ in 0..<3 {
+                try await Task.sleep(nanoseconds: 60_000_000)
+                if boolAttr(element, kAXSelectedAttribute) == true { return }
+            }
+            throw BackgroundPolicy.unknown
+        }
+        guard crossSpacePressRoles.contains(role), actionNames(element).contains(kAXPressAction) else { throw BackgroundPolicy.unsupported }
         let observed = [kAXValueAttribute, kAXSelectedAttribute].compactMap { attribute in
             scalarValue(element, attribute).map { (attribute, $0) }
         }
-        guard !observed.isEmpty else { return false }
+        guard !observed.isEmpty else { throw BackgroundPolicy.unsupported }
+        try target.check()
         let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
-        guard result == .success || result == .cannotComplete else { return false }
+        guard result == .success || result == .cannotComplete else { throw BackgroundPolicy.unknown }
         // AppKit can commit a press before AX returns cannotComplete. Observe only.
         for _ in 0..<3 {
             try await Task.sleep(nanoseconds: 60_000_000)
-            if observed.contains(where: { verifiedPress(result, before: $0.1, after: scalarValue(element, $0.0)) }) { return true }
+            if observed.contains(where: { verifiedPress(result, before: $0.1, after: scalarValue(element, $0.0)) }) { return }
         }
-        return false
+        throw BackgroundPolicy.unknown
     }
 
     static func verifiedPress(_ result: AXError, before: NSNumber?, after: NSNumber?) -> Bool {
@@ -366,7 +337,7 @@ public enum Accessibility {
         guard point.x >= 0, point.y >= 0, point.x < window.bounds.w, point.y < window.bounds.h else { return nil }
         let app = AXUIElementCreateApplication(window.pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        guard let root = findAXWindow(appEl: app, target: window, requireMatchingFrame: true) else { return nil }
+        guard let root = findAXWindow(appEl: app, target: window, requireMatchingFrame: true), windowID(root) == window.windowId else { return nil }
         let absolute = CGPoint(x: point.x + window.bounds.x, y: point.y + window.bounds.y)
         // Global hit-testing would hit the foreground Space. Walk only the verified
         // target window and choose the innermost scroll area at the requested point.
@@ -392,7 +363,7 @@ public enum Accessibility {
         guard AXUIElementCopyAttributeValue(area, attribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let bar = value as! AXUIElement
-        guard stringAttr(bar, kAXRoleAttribute) == kAXScrollBarRole,
+        guard owningWindow(of: bar) == root, stringAttr(bar, kAXRoleAttribute) == kAXScrollBarRole,
               boolAttr(bar, kAXEnabledAttribute) != false,
               isSettable(bar, kAXValueAttribute) else { return nil }
         return bar
@@ -407,154 +378,46 @@ public enum Accessibility {
         return value
     }
 
-    /// L1.5 background upgrade for raw coordinate clicks: resolves the AX element at `(rx, ry)` inside
-    /// `window` (scoped to `window.pid` and verified against the target `AXWindow`) and performs an
-    /// explicit `AXPress`/`AXConfirm`/`AXPick` without activating the app or moving the cursor.
-    /// Returns a compact description of the pressed control when handled, or `nil` to fall back to L2.
-    public static func performPressAt(window: WindowInfo, rx: Double, ry: Double, rowsOnly: Bool = false) -> String? {
-        guard Permissions.hasAccessibility() else { return nil }
-        let appEl = AXUIElementCreateApplication(window.pid)
-        _ = enableManualAccessibility(appEl: appEl)
-        guard let targetWinEl = findAXWindow(appEl: appEl, target: window) else {
-            return nil
-        }
-
-        let absX = window.bounds.x + rx
-        let absY = window.bounds.y + ry
-        var hitRef: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(appEl, Float(absX), Float(absY), &hitRef) == .success,
-              let startEl = hitRef
-        else {
-            return nil
-        }
-
-        // Verify the hit element belongs to the intended window (important for multi-window apps).
-        if let hitWin = owningWindow(of: startEl) {
-            if !CFEqual(hitWin, targetWinEl) {
-                if let f = elementFrame(hitWin) {
-                    let delta = abs(f.origin.x - window.bounds.x) + abs(f.origin.y - window.bounds.y)
-                        + abs(f.size.width - window.bounds.w) + abs(f.size.height - window.bounds.h)
-                    if delta > 8.0 {
-                        return nil
-                    }
-                } else {
-                    return nil
-                }
-            }
-        }
-
-        if selectRow(containing: startEl) { return "row selected" }
-        if rowsOnly { return nil }
-        let pt = CGPoint(x: absX, y: absY)
-        let explicitActions = ["AXPress", "AXConfirm", "AXPick"]
-        var current: AXUIElement? = startEl
-        for _ in 0..<5 {
-            guard let el = current else { break }
-            let role = stringAttr(el, kAXRoleAttribute) ?? ""
-            if nonPressableContainerRoles.contains(role) {
-                break
-            }
-
-            let actions = actionNames(el)
-            let enabled = boolAttr(el, kAXEnabledAttribute) ?? true
-            let frameOk: Bool
-            if let f = elementFrame(el) {
-                let expanded = f.insetBy(dx: -2, dy: -2)
-                let coversAlmostWholeWindow = f.width >= window.bounds.w * 0.9 && f.height >= window.bounds.h * 0.9
-                frameOk = expanded.contains(pt) && (!coversAlmostWholeWindow || interactiveRoles.contains(role))
-            } else {
-                frameOk = false
-            }
-
-            if enabled && frameOk, explicitActions.contains(where: actions.contains) {
-                if performPress(element: el) {
-                    let subrole = stringAttr(el, kAXSubroleAttribute)
-                    let short = OutputFormatter.shortRole(role: role, subrole: subrole)
-                    let label = cleanText(stringAttr(el, kAXTitleAttribute))
-                        ?? cleanText(stringAttr(el, kAXDescriptionAttribute))
-                    if let label, !label.isEmpty {
-                        return "\(short) \"\(label)\""
-                    }
-                    return short
-                }
-            }
-            current = parentElement(el)
-        }
-        return nil
-    }
-
-    /// Performs true background text fill via `kAXValueAttribute`.
-    public static func performFill(element: AXUIElement, text: String, verifyValue: Bool = false) -> Bool {
-        if verifyValue {
-            guard [kAXTextFieldRole, kAXTextAreaRole].contains(stringAttr(element, kAXRoleAttribute) ?? ""),
-                  boolAttr(element, kAXEnabledAttribute) != false,
-                  stringAttr(element, kAXValueAttribute) != nil,
-                  isSettable(element, kAXValueAttribute) else { return false }
-            let result = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFTypeRef)
-            guard result == .success || result == .cannotComplete else { return false }
-            for _ in 0..<3 {
-                if stringAttr(element, kAXValueAttribute) == text { return true }
-                usleep(40_000)
-            }
-            return false
-        }
-        if isSettable(element, kAXValueAttribute) {
-            if AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
-                return true
-            }
-        }
-        // Some AppKit text views accept AXValue even if settable check returns false; try once.
-        if AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
-            return true
-        }
-        return false
-    }
-
-    /// Raises the specific AXWindow without necessarily switching spaces.
-    public static func raiseWindow(window: WindowInfo) {
-        let appEl = AXUIElementCreateApplication(window.pid)
-        if let winEl = findAXWindow(appEl: appEl, target: window) {
-            _ = AXUIElementPerformAction(winEl, kAXRaiseAction as CFString)
-        }
-    }
-
-    /// Only known reveal actions are safe. Never guess the first arbitrary menu item.
-    static func pressShowStatusItem(pid: Int32) {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid), "AXExtrasMenuBar" as CFString, &value) == .success,
-              let value else { return }
-        let bar = value as! AXUIElement
-        for item in childElements(bar) {
-            guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else { continue }
+    static func performFill(element: AXUIElement, text: String, target: BackgroundTarget) throws {
+        guard [kAXTextFieldRole, kAXTextAreaRole].contains(stringAttr(element, kAXRoleAttribute) ?? ""),
+              boolAttr(element, kAXEnabledAttribute) != false, let old = stringAttr(element, kAXValueAttribute),
+              isSettable(element, kAXValueAttribute) else { throw BackgroundPolicy.unsupported }
+        if old == text { return }
+        try target.check()
+        _ = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFTypeRef)
+        for _ in 0..<3 {
+            if stringAttr(element, kAXValueAttribute) == text { return }
             usleep(40_000)
-            func reveal(_ node: AXUIElement, depth: Int) -> Bool {
-                guard depth < 5 else { return false }
-                let title = (stringAttr(node, kAXTitleAttribute) ?? "").lowercased()
-                if !["quit", "exit", "退出", "关闭"].contains(where: title.contains),
-                   ["show", "open", "显示", "打开"].contains(where: title.contains),
-                   boolAttr(node, kAXEnabledAttribute) != false,
-                   AXUIElementPerformAction(node, kAXPressAction as CFString) == .success { return true }
-                return childElements(node).contains { reveal($0, depth: depth + 1) }
-            }
-            if reveal(item, depth: 0) { return }
-            // Dismiss an unrecognized menu without sending Escape to the user's foreground app.
-            for child in childElements(item) { _ = AXUIElementPerformAction(child, "AXCancel" as CFString) }
         }
+        throw BackgroundPolicy.unknown
     }
-
-    // MARK: - Private AX Helpers
 
     public static func findAXWindow(appEl: AXUIElement, target: WindowInfo, requireMatchingFrame: Bool = false) -> AXUIElement? {
         var value: CFTypeRef?
         let err = AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &value)
+        if let windows = value as? [AXUIElement], let exact = windows.first(where: { windowID($0) == target.windowId && stringAttr($0, kAXRoleAttribute) == "AXWindow" }) {
+            return !requireMatchingFrame || matchesWindowFrame(exact, target: target) ? exact : nil
+        }
+        // AXWindows may be empty across Spaces, while the focused window
+        // belongs to a different panel. Accept only the exact main window.
+        if target.isOtherSpace {
+            var main: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute as CFString, &main) == .success,
+               let main, CFGetTypeID(main) == AXUIElementGetTypeID() {
+                let element = main as! AXUIElement
+                if windowID(element) == target.windowId, stringAttr(element, kAXRoleAttribute) == "AXWindow",
+                   matchesWindowFrame(element, target: target) { return element }
+            }
+        }
         guard err == .success, let rawList = value as? [AXUIElement], !rawList.isEmpty else {
             // Fallback to focused window.
             var focused: CFTypeRef?
             if AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute as CFString, &focused) == .success,
-               let f = focused
+               let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID()
             {
                 let element = f as! AXUIElement
-                guard stringAttr(element, kAXRoleAttribute) == "AXWindow",
+                guard windowID(element).map({ $0 == target.windowId }) ?? true,
+                      stringAttr(element, kAXRoleAttribute) == "AXWindow",
                       !requireMatchingFrame || matchesWindowFrame(element, target: target) else { return nil }
                 return element
             }
@@ -563,7 +426,7 @@ public enum Accessibility {
         // Some AX providers return application-root aliases in AXWindows. They
         // are not windows; traversing them can cycle through the whole app.
         let list = rawList.filter {
-            stringAttr($0, kAXRoleAttribute) == "AXWindow"
+            stringAttr($0, kAXRoleAttribute) == "AXWindow" && windowID($0) == nil
                 && (!requireMatchingFrame || matchesWindowFrame($0, target: target))
         }
         guard !list.isEmpty else { return nil }
@@ -610,7 +473,8 @@ public enum Accessibility {
     private static func matchesCrossSpaceReference(_ element: AXUIElement, node: AxNode, window: WindowInfo) -> Bool {
         guard let frame = elementFrame(element) else { return false }
         let origin = window.bounds
-        return abs(frame.minX - origin.x - node.frame.x) + abs(frame.minY - origin.y - node.frame.y) <= 8
+        return abs(frame.minX - origin.x - node.frame.x) + abs(frame.minY - origin.y - node.frame.y) <= 2
+            && abs(frame.width - node.frame.w) + abs(frame.height - node.frame.h) <= 2
     }
 
     private static func elementAtPath(_ root: AXUIElement, path: [Int]) -> AXUIElement? {
@@ -623,44 +487,6 @@ public enum Accessibility {
         return cur
     }
 
-    private static func findMatchingElement(
-        winEl: AXUIElement,
-        targetNode: AxNode,
-        window: WindowInfo
-    ) -> AXUIElement? {
-        var best: (el: AXUIElement, dist: Double)?
-        var visited = 0
-
-        func search(_ el: AXUIElement, depth: Int) {
-            if depth > 16 || visited > 3000 { return }
-            visited += 1
-            let role = stringAttr(el, kAXRoleAttribute) ?? ""
-            if role == targetNode.role {
-                let title = cleanText(stringAttr(el, kAXTitleAttribute))
-                let desc = cleanText(stringAttr(el, kAXDescriptionAttribute))
-                let titleMatch = targetNode.title == nil || title == targetNode.title
-                let descMatch = targetNode.description == nil || desc == targetNode.description
-                if titleMatch && descMatch && (!window.isOtherSpace || matchesCrossSpaceReference(el, node: targetNode, window: window)) {
-                    var dist = 0.0
-                    if let f = elementFrame(el) {
-                        let rx = f.origin.x - window.bounds.x
-                        let ry = f.origin.y - window.bounds.y
-                        dist = abs(rx - targetNode.frame.x) + abs(ry - targetNode.frame.y)
-                    }
-                    if best == nil || dist < best!.dist {
-                        best = (el, dist)
-                    }
-                }
-            }
-            for child in childElements(el) {
-                search(child, depth: depth + 1)
-            }
-        }
-
-        search(winEl, depth: 0)
-        return best?.el
-    }
-
     private static func parentElement(_ el: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &value) == .success,
@@ -669,7 +495,7 @@ public enum Accessibility {
         return (ref as! AXUIElement)
     }
 
-    private static func owningWindow(of el: AXUIElement) -> AXUIElement? {
+    static func owningWindow(of el: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXWindowAttribute as CFString, &value) == .success,
            let ref = value
@@ -696,7 +522,7 @@ public enum Accessibility {
         return []
     }
 
-    private static func stringAttr(_ el: AXUIElement, _ attr: String) -> String? {
+    static func stringAttr(_ el: AXUIElement, _ attr: String) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &value) == .success,
               let str = value as? String

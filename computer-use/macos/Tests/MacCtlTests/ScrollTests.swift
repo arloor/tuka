@@ -51,7 +51,7 @@ import Testing
 
 @Test func mcpScrollRejectsInvalidArgumentsBeforeWindowInteraction() async throws {
     let schema = McpServer.toolSchemas().first { $0["name"] as? String == "mac_scroll" }?["inputSchema"] as? [String: Any]
-    #expect(schema?["required"] as? [String] == ["rx", "ry", "direction"])
+    #expect(schema?["required"] as? [String] == ["windowId", "rx", "ry", "direction"])
     #expect(schema?["additionalProperties"] as? Bool == false)
     let properties = schema?["properties"] as? [String: Any]
     #expect(properties?["dx"] == nil)
@@ -69,5 +69,18 @@ import Testing
         #expect(result?["isError"] as? Bool == true)
         let message = (result?["content"] as? [[String: Any]])?.first?["text"] as? String
         #expect(message?.hasPrefix("error [invalid_argument]:") == true)
+    }
+}
+
+@Test func pidGestureBindsEveryPhaseToWindowWithoutPosting() throws {
+    let window = WindowInfo(windowId: 42, pid: 8, appName: "Demo", bundleId: "test", title: "",
+                            bounds: RectDTO(x: -100, y: 35, w: 600, h: 400), isOnScreen: true, isFrontmost: false)
+    let input = try ScrollInput(direction: .down, amount: 120)
+    guard let events = try EventInjector.routedScroll(input, window: window, point: CGPoint(x: 120, y: 50)) else { return }
+    #expect(events.count == 8)
+    for event in events {
+        #expect(event.location == CGPoint(x: 20, y: 85))
+        // Mouse-only fields 91/92 read as zero on scroll events on this system.
+        #expect(event.getIntegerValueField(CGEventField(rawValue: 51)!) == 42)
     }
 }

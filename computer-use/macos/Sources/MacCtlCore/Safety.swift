@@ -54,7 +54,7 @@ public enum Safety {
         if isSensitive(bundleId: window.bundleId, appName: window.appName) {
             throw MacCtlError(
                 "blocked_sensitive_app",
-                "安全保护：默认禁止自动化操作敏感系统或密码应用（\(window.appName) / \(window.bundleId)）。如确需操作请显式传入 --allow-sensitive。"
+                "安全保护：默认禁止自动化操作敏感系统或密码应用（\(window.appName) / \(window.bundleId)）。"
             )
         }
     }

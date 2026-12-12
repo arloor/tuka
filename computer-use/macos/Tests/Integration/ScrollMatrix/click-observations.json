@@ -1,0 +1,63 @@
+{
+  "physical": {
+    "appkit-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 22.86},
+    "appkit-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 84, "maxGapMs": 25.27},
+    "appkit-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 86, "maxGapMs": 25.62},
+    "electron-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 92, "maxGapMs": 21.77},
+    "electron-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 84, "maxGapMs": 24.36},
+    "electron-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 86, "maxGapMs": 23.69},
+    "gpui-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 92, "maxGapMs": 23.9},
+    "gpui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 86, "maxGapMs": 26.32},
+    "gpui-single": {"counts": [1, 0, 0, 0], "passed": true, "samples": 84, "maxGapMs": 23.94},
+    "swiftui-double": {"counts": [0, 1, 0, 0], "passed": true, "samples": 91, "maxGapMs": 28.82},
+    "swiftui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 87, "maxGapMs": 23.63},
+    "swiftui-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 84, "maxGapMs": 23.57}
+  },
+  "covered": {
+    "appkit-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 23.63},
+    "appkit-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 84, "maxGapMs": 28.04},
+    "appkit-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 85, "maxGapMs": 23.15},
+    "electron-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 22.03},
+    "electron-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 85, "maxGapMs": 23.14},
+    "electron-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 86, "maxGapMs": 23.55},
+    "gpui-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 22.71},
+    "gpui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 85, "maxGapMs": 22.11},
+    "gpui-single": {"counts": [1, 0, 0, 0], "passed": true, "samples": 89, "maxGapMs": 22.63},
+    "swiftui-double": {"counts": [0, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 26.76},
+    "swiftui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 86, "maxGapMs": 23.97},
+    "swiftui-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 83, "maxGapMs": 22.24}
+  },
+  "full": {
+    "appkit-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 24.14},
+    "appkit-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 88, "maxGapMs": 22.92},
+    "appkit-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 87, "maxGapMs": 25.52},
+    "electron-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 94, "maxGapMs": 21.65},
+    "electron-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 86, "maxGapMs": 22.32},
+    "electron-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 87, "maxGapMs": 20.84},
+    "gpui-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 23.38},
+    "gpui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 87, "maxGapMs": 22.96},
+    "gpui-single": {"counts": [1, 0, 0, 0], "passed": true, "samples": 87, "maxGapMs": 22.58},
+    "swiftui-double": {"counts": [0, 1, 0, 0], "passed": true, "samples": 92, "maxGapMs": 22.65},
+    "swiftui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 87, "maxGapMs": 20.74},
+    "swiftui-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 86, "maxGapMs": 22.7}
+  },
+  "virtual": {
+    "appkit-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 23.29},
+    "appkit-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 85, "maxGapMs": 29.5},
+    "appkit-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 84, "maxGapMs": 22.48},
+    "electron-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 22.94},
+    "electron-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 87, "maxGapMs": 26.71},
+    "electron-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 85, "maxGapMs": 25.84},
+    "gpui-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 24.27},
+    "gpui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 87, "maxGapMs": 30.51},
+    "gpui-single": {"counts": [1, 0, 0, 0], "passed": true, "samples": 83, "maxGapMs": 37.66},
+    "swiftui-double": {"counts": [0, 1, 0, 0], "passed": true, "samples": 92, "maxGapMs": 66.11},
+    "swiftui-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 83, "maxGapMs": 90.14},
+    "swiftui-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 85, "maxGapMs": 24.55}
+  },
+  "windows": {
+    "appkit-double": {"counts": [2, 1, 0, 0], "passed": true, "samples": 93, "maxGapMs": 21.84},
+    "appkit-right": {"counts": [0, 0, 1, 0], "passed": true, "samples": 84, "maxGapMs": 24.56},
+    "appkit-single": {"counts": [0, 0, 0, 0], "passed": false, "samples": 84, "maxGapMs": 24.01}
+  }
+}

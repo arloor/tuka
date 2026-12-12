@@ -71,7 +71,8 @@ import Testing
         frame: RectDTO(x: 12, y: 180, w: 50, h: 50),
         axPath: [0, 2, 1]
     )
-    let snap = SnapshotResult(window: win, nodeCount: 1, truncated: false, nodes: [node])
+    var snap = SnapshotResult(window: win, nodeCount: 1, truncated: false, nodes: [node])
+    snap.processStartMicros = 1_797_070_285_843_053
     Accessibility.saveSnapshot(snap)
 
     let loaded = Accessibility.loadSnapshot(windowId: 987654)
@@ -92,14 +93,10 @@ import Testing
 
     let listResp = await McpServer.handleLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
     let tools = (listResp?["result"] as? [String: Any])?["tools"] as? [[String: Any]]
-    #expect(tools?.count == 11)
-    let restore = tools?.first { $0["name"] as? String == "mac_restore_focus" }
-    let restoreSchema = restore?["inputSchema"] as? [String: Any]
-    #expect(restoreSchema?["required"] as? [String] == ["pid"])
-    #expect(((restoreSchema?["properties"] as? [String: Any])?["pid"] as? [String: Any])?["type"] as? String == "integer")
-    let show = tools?.first { $0["name"] as? String == "mac_show" }
-    let showProperties = (show?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
-    for key in ["windowId", "app", "pid", "title", "restoreFocus"] { #expect(showProperties?[key] != nil) }
+    #expect(tools?.count == 9)
+    for name in ["mac_show", "mac_restore_focus"] {
+        #expect(tools?.contains { $0["name"] as? String == name } == false)
+    }
 
     let docResp = await McpServer.handleLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mac_doctor","arguments":{}}}"#)
     let docResult = docResp?["result"] as? [String: Any]
@@ -329,10 +326,16 @@ import Testing
     #expect(formatted.contains("ad-hoc"))
 }
 
-@Test func autoAndBackgroundModesDoNotActivateByDefault() {
-    #expect(!EventInjector.shouldActivate(for: .auto))
-    #expect(!EventInjector.shouldActivate(for: .background))
-    #expect(EventInjector.shouldActivate(for: .activate))
+@Test func modeValidationRejectsConflicts() throws {
+    try BackgroundPolicy.validate(["--mode", "auto"])
+    try BackgroundPolicy.validate(["--mode=background"])
+    try BackgroundPolicy.validate(["--mode=activate"])
+    for args in [["--activate"], ["--mode=invalid"], ["--mode", "auto", "--background"], ["--allow-sensitive"], ["-w", "1", "--window=2"]] {
+        #expect(throws: MacCtlError.self) { try BackgroundPolicy.validate(args) }
+    }
+    #expect(!BackgroundPolicy.approved("test", action: "click", grants: ""))
+    #expect(!BackgroundPolicy.approved("test", action: "key", grants: "test:key"))
+    #expect(BackgroundPolicy.approved("test", action: "fill", grants: "test:fill,test:click"))
 }
 
 @Test func windowExclusionFiltersCursorNoiseAndOffscreenChromeStrips() {
@@ -416,4 +419,17 @@ import Testing
     let encoded = try JSONEncoder().encode(event)
     let decoded = try JSONDecoder().decode(OverlayEvent.self, from: encoded)
     #expect(decoded == event)
+}
+
+@Test func mcpStrictPolicyPrecedesAnyWindowInteraction() async {
+    for fields in [#""mode":"invalid""#, #""activate":true"#, #""restoreFocus":false"#, #""allowSensitive":true"#] {
+        let request = #"{"id":1,"method":"tools/call","params":{"name":"mac_click","arguments":{\#(fields)}}}"#
+        let result = await McpServer.handleLine(request)?["result"] as? [String: Any]
+        let content = result?["content"] as? [[String: Any]]
+        #expect((content?.first?["text"] as? String)?.contains("background_requires_activation") == true)
+    }
+    let request = #"{"id":1,"method":"tools/call","params":{"name":"mac_fill","arguments":{}}}"#
+    let result = await McpServer.handleLine(request, paused: true)?["result"] as? [String: Any]
+    let content = result?["content"] as? [[String: Any]]
+    #expect((content?.first?["text"] as? String)?.contains("background_isolation_changed") == true)
 }

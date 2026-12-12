@@ -71,22 +71,22 @@ $tukad = Join-Path $env:LOCALAPPDATA 'Programs/Tuka/tukad.exe'
 `computer_agent` 面向非浏览器原生桌面应用（Electron、原生 Win32/UWP、Cocoa/AppKit、Qt、GPUI 等），底层调用仓库内置的跨平台原生控制器 `computer-use/`：
 
 - **Windows（`win-ctl.exe`）**：原生 Rust 实现，集成 Win32、COM UI Automation、`PrintWindow(PW_RENDERFULLCONTENT)`、`PostMessageW` 与 `SendInput`，完整支持 Per-Monitor DPI v2。
-- **macOS（`mac-ctl`）**：原生 Swift 实现，集成 `AXUIElement`、`ScreenCaptureKit` 与 `CGEvent.postToPid`。
+- **macOS**：Swift `AXUIElement`、`ScreenCaptureKit`。
 
-### 3.1 后台优先三层执行策略
+### 3.1 后台操作策略
 
-| 层级 | 执行机制 | 特点 |
-| :--- | :--- | :--- |
-| **L1 语义后台** | Windows UI Automation / macOS `AXUIElement` | 通过 `@e1`、`@e2` 控件引用直接触发语义动作或写入值，**不抢前台、不移鼠标**，即使目标窗口被遮挡也可操作 |
-| **L2 进程后台事件** | Windows `PostMessageW` / macOS `CGEvent.postToPid` | 直接向目标窗口/进程消息队列发送快捷键与文本输入，尽量减少对前台焦点的打扰 |
-| **L3 短时激活与恢复** | 坐标级 `SendInput` / `CGEvent` + 自动焦点还原 | 仅针对自绘 GPU/Canvas 应用等无法走 L1/L2 的操作短时激活，完成后自动恢复用户原有的前台窗口 |
+[macOS 控制器架构](background-automation.md) 说明实际路由与历史实验的差异。
 
-在模型思考与推理等待期间，原生控制器会持续展示 **「Agent 操作中」** 视觉提示；电脑任务可随时通过取消当前对话运行来中止。
+macOS 后台优先：每次写前指定 `--window` 重新 `snapshot`。`auto` 单击优先 `@eN` 或坐标匹配的 AX 控件（含普通按钮）；无 AX 路径时，通过目标校验且允许事件输入的应用均可尝试一次 PID 单击。明确请求的双击、右键和无原生滚动条的滚动可走 PID。禁止用双击替代单击。`pid_event`、无状态 `AXPress` 仅表示派发，须回读结果；效果不明禁止重发。无后台路径时才临时激活（可能切 Space，尽力恢复焦点）；`key`、`type` 需要前台。`--mode background` 禁止激活；隐藏、最小化不自动恢复。
+
+宿主环境 `TUKA_MAC_AX_GRANTS` 是逗号分隔的精确 `bundleID:action` 列表（`click`、`fill`、`scroll`），未设置时普通应用默认开放；显式设置（包括空串）则仅允许匹配的后台 AX 操作，禁用 PID 和前台，空串只读。旧 helper 未返回 `background-first-v4` 时 daemon 只允许读取。每次写入前校验窗口 ID、进程启动时间、几何、前台及 Space；监测不保证发现采样间的短暂变化。应用仍可能自行激活。`background_effect_unverified` 或 `background_isolation_changed` 后停止写入。虚拟副屏仅为测试原型，不在运行时创建。
+
+Windows 保留 UIA、PostMessageW、短时激活及焦点恢复和操作提示层。两平台均可取消当前运行。
 
 ### 3.2 安全护栏
 
-- **强制显式目标**：每次操作都必须指定 `--window`、`--app` 或 `--pid`，禁止无目标盲点全屏。
-- **敏感凭证应用默认拦截**：`System Settings`、`Keychain Access`、`Passwords`、`1Password`、`Bitwarden`、`KeePassXC`、`SecurityAgent`、`CoreAuthUI` 等敏感应用默认拒绝操控（除非显式传入 `--allow-sensitive`）。
+- **强制显式目标**：macOS 写入必须指定 `--window` 并绑定快照，不能只用名称或 PID。禁止无目标盲点全屏。
+- **敏感凭证应用默认拦截**：`System Settings`、`Keychain Access`、`Passwords`、`1Password`、`Bitwarden`、`KeePassXC`、`SecurityAgent`、`CoreAuthUI` 等敏感应用默认拒绝操控。
 - **密码字段脱敏**：`AXSecureTextField` 等密码输入框的值始终以 `<redacted>` 脱敏返回。
 
 ### 3.3 外部 Agent 复用（CLI 与 MCP Server）

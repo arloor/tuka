@@ -35,7 +35,7 @@ import Testing
     #expect(!window.isMinimized && !window.isHidden)
     try Engine.requireVisible(window) // Occluded is still on screen.
     window.isOnScreen = false
-    #expect(throws: MacCtlError("window_offscreen", "窗口离屏；请先运行 show --window 7 或 show --app \"Example\"。")) { try Engine.requireVisible(window) }
+    #expect(throws: MacCtlError("window_offscreen", "窗口离屏，严格后台模式不恢复窗口。")) { try Engine.requireVisible(window) }
     window.isMinimized = true
     #expect(OutputFormatter.formatWindows([window]).contains("[minimized]"))
     #expect(throws: MacCtlError.self) { try Engine.requireVisible(window) }
@@ -111,4 +111,22 @@ import Testing
     #expect(EventInjector.displacedCoveringWindows(targetId: 100, beforeCoveringIds: before, afterOrder: [100, 3, 1]) == [3, 1])
     #expect(EventInjector.displacedCoveringWindows(targetId: 100, beforeCoveringIds: before, afterOrder: [1, 2, 3]).isEmpty)
     #expect(EventInjector.displacedCoveringWindows(targetId: 100, beforeCoveringIds: [], afterOrder: [100, 1]).isEmpty)
+}
+
+@Test func processIdentityIsStableAndRejectsInvalidPIDs() throws {
+    let pid = ProcessInfo.processInfo.processIdentifier
+    let start = try #require(BackgroundPolicy.processStartMicros(pid))
+    #expect(start > 0)
+    #expect(BackgroundPolicy.processStartMicros(pid) == start)
+    #expect(BackgroundPolicy.processStartMicros(0) == nil)
+    #expect(BackgroundPolicy.processStartMicros(-1) == nil)
+}
+
+@Test func keyboardCannotActivateInBackgroundMode() async {
+    for key in [true, false] {
+        await #expect(throws: BackgroundPolicy.denied) {
+            _ = try await Engine.keyboard(selector: WindowSelector(windowId: 0), value: "a", key: key,
+                                          options: ActionOptions(mode: .background))
+        }
+    }
 }
