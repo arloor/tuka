@@ -444,6 +444,12 @@ fun agentDocumentMimeType(name: String): String? = when (name.substringAfterLast
 }
 
 @Serializable
+data class AgentCacheAnomaly(
+    val code: String = "",
+    val summary: String = "",
+)
+
+@Serializable
 data class AgentUsage(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
@@ -452,6 +458,7 @@ data class AgentUsage(
     val totalTokens: Int = 0,
     val estimatedInputTokens: Int = 0,
     val providerWindowTokens: Int = 0,
+    val cacheAnomalies: List<AgentCacheAnomaly> = emptyList(),
 )
 
 /**

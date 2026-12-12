@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arloor/tuka/daemon/internal/contracts"
+	tukemodel "github.com/arloor/tuka/daemon/internal/model"
+	"github.com/arloor/tuka/daemon/internal/model/adkbridge"
 	"github.com/arloor/tuka/daemon/internal/runtime"
 	"google.golang.org/adk/v2/agent"
 	"google.golang.org/adk/v2/agent/llmagent"
@@ -107,20 +110,50 @@ func (c requestContext) Value(key any) any {
 	}
 	return nil
 }
+func requestTailText(req *model.LLMRequest) string {
+	if req == nil || len(req.Contents) == 0 {
+		return ""
+	}
+	last := req.Contents[len(req.Contents)-1]
+	if last == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, p := range last.Parts {
+		if p != nil && !p.Thought && p.FunctionCall == nil && p.FunctionResponse == nil {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
+}
+
 func TestRestoreAfterCompaction(t *testing.T) {
-	ctx := requestContext{turn: &turn{current: snapshot{ID: "a", Plan: &Document{Content: strings.Repeat("文", 5000), Summary: "constraint"}, Todos: []Todo{{ID: "1", Status: "blocked", Reason: "not connected"}}}}}
+	ctx := requestContext{turn: &turn{current: snapshot{ID: "a", Ticket: "secret-ticket", Plan: &Document{Content: strings.Repeat("文", 5000), Summary: "constraint"}, Todos: []Todo{{ID: "1", Status: "blocked", Reason: "not connected"}}}}}
 	ctx.turn.readOnly = true
 	ctx.turn.current.Review = true
-	req := &model.LLMRequest{Config: &genai.GenerateContentConfig{Tools: []*genai.Tool{{
-		FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "Write"}, {Name: "read_artifact"}},
-	}}}}
+	originalUser := genai.NewContentFromText("continue", genai.RoleUser)
+	req := &model.LLMRequest{
+		Contents: []*genai.Content{originalUser},
+		Config: &genai.GenerateContentConfig{Tools: []*genai.Tool{{
+			FunctionDeclarations: []*genai.FunctionDeclaration{{Name: "Write"}, {Name: "read_artifact"}},
+		}}},
+	}
 	if _, err := BeforeModel(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	prompt := req.Config.SystemInstruction.Parts[0].Text
-	if !strings.Contains(prompt, "constraint") || !strings.Contains(prompt, "not connected") || !strings.Contains(prompt, strings.Repeat("文", planExcerptLimit)+"…") ||
-		!strings.Contains(prompt, "请调用 read_artifact 读取全文") {
-		t.Fatal("missing or oversized work snapshot")
+	if got := req.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
+		t.Fatalf("SystemInstruction must stay static workPrompt, got %q", got)
+	}
+	if len(originalUser.Parts) != 1 {
+		t.Fatal("BeforeModel mutated caller's original Content slice in place")
+	}
+	tail := requestTailText(req)
+	if !strings.Contains(tail, "constraint") || !strings.Contains(tail, "not connected") || !strings.Contains(tail, strings.Repeat("文", planExcerptLimit)+"…") ||
+		!strings.Contains(tail, "请调用 read_artifact 读取全文") {
+		t.Fatalf("missing or oversized work snapshot in request tail: %q", tail)
+	}
+	if strings.Contains(tail, "secret-ticket") {
+		t.Fatalf("work snapshot leaked approval ticket: %q", tail)
 	}
 	declarations := req.Config.Tools[0].FunctionDeclarations
 	if len(declarations) != 1 || declarations[0].Name != "read_artifact" {
@@ -283,19 +316,23 @@ func TestReviewAcrossSQLiteRestart(t *testing.T) {
 }
 
 func TestReviewPromptInvitesCardReview(t *testing.T) {
-	ctx := requestContext{turn: &turn{current: snapshot{Review: true, Ticket: "private-ticket"}}}
-	req := &model.LLMRequest{}
+	ctx := requestContext{turn: &turn{current: snapshot{ID: "plan-work", Review: true, Ticket: "private-ticket"}}}
+	req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("/plan check", genai.RoleUser)}}
 	if _, err := BeforeModel(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	prompt := req.Config.SystemInstruction.Parts[0].Text
+	sys := req.Config.SystemInstruction.Parts[0].Text
+	if sys != workPrompt {
+		t.Fatalf("review mode must keep static SystemInstruction, got %q", sys)
+	}
+	tail := requestTailText(req)
 	for _, forbidden := range []string{"/approve", "/keep", "private-ticket"} {
-		if strings.Contains(prompt, forbidden) {
+		if strings.Contains(sys, forbidden) || strings.Contains(tail, forbidden) {
 			t.Fatalf("review prompt exposes %q", forbidden)
 		}
 	}
-	if !strings.Contains(prompt, "邀请用户审阅方案卡片") {
-		t.Fatal("review prompt should direct the user to the plan card")
+	if !strings.Contains(tail, "邀请用户审阅方案卡片") {
+		t.Fatal("review tail context should direct the user to the plan card")
 	}
 }
 
@@ -318,13 +355,16 @@ func TestReadWalkthrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := requestContext{turn: &turn{current: restored}}
-	req := &model.LLMRequest{}
+	req := &model.LLMRequest{Contents: []*genai.Content{genai.NewContentFromText("next", genai.RoleUser)}}
 	if _, err := BeforeModel(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	prompt := req.Config.SystemInstruction.Parts[0].Text
-	if strings.Contains(prompt, "完成说明") || !strings.Contains(prompt, `"walkthrough_revision":1`) {
-		t.Fatal("the snapshot should contain only the report revision")
+	if got := req.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
+		t.Fatalf("walkthrough snapshot must not pollute SystemInstruction, got %q", got)
+	}
+	tail := requestTailText(req)
+	if strings.Contains(tail, "完成说明") || !strings.Contains(tail, `"walkthrough_revision":1`) {
+		t.Fatalf("the tail snapshot should contain only the report revision: %q", tail)
 	}
 	result, err := readArtifact(ctx, ReadRequest{Type: "walkthrough"})
 	if err != nil || result != (ReadResult{WorkID: s.ID, Type: "walkthrough", Revision: 1, Title: "Report", Content: body}) {
@@ -349,5 +389,196 @@ func TestReadArtifactErrors(t *testing.T) {
 		if _, err := readArtifact(requestContext{turn: tc.turn}, ReadRequest{Type: tc.kind}); err == nil || err.Error() != tc.want {
 			t.Errorf("reading %q: got %v, want %q", tc.kind, err, tc.want)
 		}
+	}
+}
+
+func TestBeforeModelStaticPromptAndToolStability(t *testing.T) {
+	makeTools := func() []*genai.Tool {
+		return []*genai.Tool{
+			{FunctionDeclarations: []*genai.FunctionDeclaration{
+				{Name: "Write"},
+				{Name: "update_todos"},
+				{Name: "write_artifact"},
+				{Name: "read_artifact"},
+			}},
+			{GoogleSearch: &genai.GoogleSearch{}},
+		}
+	}
+
+	// Idle Auto mode uses the single static restraint prompt, adds no tail context, and never mutates Tools.
+	idleReq := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("hello", genai.RoleUser)},
+		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
+	}
+	if _, err := BeforeModel(requestContext{turn: &turn{}}, idleReq); err != nil {
+		t.Fatal(err)
+	}
+	if got := idleReq.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
+		t.Fatalf("idle auto mode prompt = %q, want %q", got, workPrompt)
+	}
+	if got := requestTailText(idleReq); got != "hello" {
+		t.Fatalf("idle auto mode should not append tail context, got %q", got)
+	}
+	if len(idleReq.Config.Tools) != 2 || len(idleReq.Config.Tools[0].FunctionDeclarations) != 4 || idleReq.Config.Tools[1].GoogleSearch == nil {
+		t.Fatalf("auto mode should keep Tools stable for prompt caching: %+v", idleReq.Config.Tools)
+	}
+
+	// Active Auto mode with changing todos keeps SystemInstruction and Tools 100% static;
+	// only the ephemeral tail carries the latest snapshot.
+	toolTurn := &genai.Content{Role: genai.RoleUser, Parts: []*genai.Part{
+		{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "update_todos", Response: map[string]any{"revision": 1}}},
+	}}
+	activeCtx := requestContext{turn: &turn{current: snapshot{
+		ID:    "active",
+		Todos: []Todo{{ID: "1", Content: "step", Status: "in_progress"}},
+	}}}
+	activeReq := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("earlier turn", genai.RoleUser), toolTurn},
+		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
+	}
+	if _, err := BeforeModel(activeCtx, activeReq); err != nil {
+		t.Fatal(err)
+	}
+	if got := activeReq.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
+		t.Fatalf("active auto mode must keep SystemInstruction static, got %q", got)
+	}
+	if got := activeReq.Contents[0].Parts[0].Text; got != "earlier turn" {
+		t.Fatalf("earlier turn mutated: %q", got)
+	}
+	if len(toolTurn.Parts) != 1 {
+		t.Fatal("original tool response content mutated in place")
+	}
+	if tail := requestTailText(activeReq); !strings.Contains(tail, "以下工作快照仅作参考数据") || !strings.Contains(tail, `"id":"1"`) {
+		t.Fatalf("active auto mode missing snapshot in tail: %q", tail)
+	}
+	if len(activeReq.Config.Tools) != 2 || len(activeReq.Config.Tools[0].FunctionDeclarations) != 4 {
+		t.Fatalf("active auto mode should keep Tools stable: %+v", activeReq.Config.Tools)
+	}
+
+	// /approve (Turn N) and follow-up (Turn N+1) share the exact same static SystemInstruction and Tools.
+	approvedTurnN := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("/approve ticket", genai.RoleUser)},
+		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
+	}
+	if _, err := BeforeModel(requestContext{turn: &turn{justApproved: true, current: snapshot{ID: "work-1", Approved: true}}}, approvedTurnN); err != nil {
+		t.Fatal(err)
+	}
+	approvedTurnNext := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("run tests too", genai.RoleUser)},
+		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
+	}
+	if _, err := BeforeModel(requestContext{turn: &turn{current: snapshot{ID: "work-1", Approved: true}}}, approvedTurnNext); err != nil {
+		t.Fatal(err)
+	}
+	if approvedTurnN.Config.SystemInstruction.Parts[0].Text != workPrompt || approvedTurnNext.Config.SystemInstruction.Parts[0].Text != workPrompt {
+		t.Fatal("approve transition mutated SystemInstruction")
+	}
+	if !strings.Contains(requestTailText(approvedTurnN), "用户已批准当前方案") {
+		t.Fatal("approve turn missing approval note in tail")
+	}
+	if strings.Contains(requestTailText(approvedTurnNext), "用户已批准当前方案") {
+		t.Fatal("follow-up turn should not repeat one-shot approval note")
+	}
+
+	// Plan mode and /keep keep static SystemInstruction while moving mode instructions to tail and filtering Tools.
+	planCtx := requestContext{turn: &turn{readOnly: true, current: snapshot{ID: "plan", Review: true}}}
+	planReq := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("/plan design", genai.RoleUser)},
+		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
+	}
+	if _, err := BeforeModel(planCtx, planReq); err != nil {
+		t.Fatal(err)
+	}
+	if got := planReq.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
+		t.Fatalf("plan mode mutated SystemInstruction: %q", got)
+	}
+	if !strings.Contains(requestTailText(planReq), "当前 Plan 模式") {
+		t.Fatalf("plan mode missing tail instructions: %q", requestTailText(planReq))
+	}
+	if len(planReq.Config.Tools) != 1 {
+		t.Fatalf("read-only plan mode should strip non-function tool groups: %+v", planReq.Config.Tools)
+	}
+	var names []string
+	for _, d := range planReq.Config.Tools[0].FunctionDeclarations {
+		names = append(names, d.Name)
+	}
+	if strings.Join(names, ",") != "update_todos,write_artifact,read_artifact" {
+		t.Fatalf("unexpected plan declarations: %v", names)
+	}
+
+	keepReq := &model.LLMRequest{
+		Contents: []*genai.Content{genai.NewContentFromText("/keep", genai.RoleUser)},
+		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
+	}
+	if _, err := BeforeModel(requestContext{turn: &turn{keep: true, readOnly: true}}, keepReq); err != nil {
+		t.Fatal(err)
+	}
+	if got := keepReq.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
+		t.Fatalf("keep mode mutated SystemInstruction: %q", got)
+	}
+	if !strings.Contains(requestTailText(keepReq), "仅告知用户方案已保留") {
+		t.Fatalf("keep mode missing tail instructions: %q", requestTailText(keepReq))
+	}
+	if len(keepReq.Config.Tools) != 0 {
+		t.Fatalf("keep mode should strip all tools: %+v", keepReq.Config.Tools)
+	}
+}
+
+type cacheScopeBackend struct{ tukemodel.LLMBackend }
+
+func (cacheScopeBackend) Stream(context.Context, tukemodel.Request) (tukemodel.EventStream, error) {
+	return func(yield func(tukemodel.StreamEvent, error) bool) {
+		if yield(tukemodel.StreamEvent{Type: tukemodel.EventResponseStart}, nil) {
+			yield(tukemodel.StreamEvent{Type: tukemodel.EventResponseDone, Finish: &tukemodel.Finish{Reason: "stop"}}, nil)
+		}
+	}, nil
+}
+
+func TestBeginPromptCacheToolScope(t *testing.T) {
+	raw, err := json.Marshal(snapshot{ID: "work", Review: true, Ticket: "ticket", Plan: &Document{Content: "plan"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := session.InMemoryService().Create(t.Context(), &session.CreateRequest{
+		AppName: "work", UserID: "user", SessionID: "session", State: map[string]any{stateKey: string(raw)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command string
+		stored  session.Session
+		scope   string
+	}{
+		{"/plan investigate", nil, "plan"},
+		{"continue reviewing", created.Session, "plan"},
+		{"", created.Session, "plan"},
+		{"/approve ticket", created.Session, ""},
+		{"/keep ticket", created.Session, "keep"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			ctx, _, err := Begin(t.Context(), tc.stored, tc.command)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var anomalies []adkbridge.PromptCacheAnomaly
+			bridge := &adkbridge.Bridge{
+				Backend: cacheScopeBackend{}, DefaultModel: "fixture-model",
+				OnCacheAnomaly: func(a adkbridge.PromptCacheAnomaly) { anomalies = append(anomalies, a) },
+			}
+			request := &model.LLMRequest{Contents: []*genai.Content{
+				genai.NewContentFromText("question", genai.RoleUser),
+				genai.NewContentFromText("answer", genai.RoleModel),
+				genai.NewContentFromText("follow up", genai.RoleUser),
+			}}
+			for _, err := range bridge.GenerateContent(ctx, request, false) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(anomalies) != 1 || anomalies[0].Code != contracts.CacheAnomalyMissingKey || anomalies[0].ToolScope != tc.scope {
+				t.Fatalf("expected cache scope %q, got %+v", tc.scope, anomalies)
+			}
+		})
 	}
 }

@@ -189,6 +189,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Size
 import com.anonymous.stocknative.nativeapp.core.agent.AgentAttachmentDownloader
+import com.anonymous.stocknative.nativeapp.core.agent.AgentCacheAnomaly
 import com.anonymous.stocknative.nativeapp.core.agent.AgentEvent
 import com.anonymous.stocknative.nativeapp.core.agent.AgentImageProxy
 import com.anonymous.stocknative.nativeapp.core.agent.ImageDimension
@@ -4390,44 +4391,85 @@ private fun UsageMetricsRow(
         CardVariant
     }
     val badgeColor = if (highlightCache) Success else TextSubtle
+    val warningColor = if (isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+    val warningBg = warningColor.copy(alpha = if (isDark) 0.16f else 0.11f)
+    var showAnomalyDetails by remember(metrics.cacheAnomalies) { mutableStateOf(false) }
 
-    Row(
-        modifier = modifier
-            .testTag("agent.usage-stats")
-            .semantics(mergeDescendants = true) {
-                contentDescription = metrics.summaryText
-            },
-        horizontalArrangement = Arrangement.spacedBy(SpacingXs),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        val labels = listOfNotNull(
-            metrics.inputLabel,
-            metrics.outputLabel,
-            metrics.thinkingLabel,
-            metrics.cacheTokensLabel,
-        ).joinToString("\u2002")
-        Text(
-            text = labels,
-            modifier = Modifier.weight(1f, fill = false),
-            style = ChatUsageTextStyle,
-            color = TextSubtle,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Box(
+        Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(badgeBg)
-                .padding(horizontal = 6.dp, vertical = 1.dp),
+                .testTag("agent.usage-stats")
+                .semantics(mergeDescendants = true) {
+                    contentDescription = metrics.summaryText
+                },
+            horizontalArrangement = Arrangement.spacedBy(SpacingXs),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
+            val labels = listOfNotNull(
+                metrics.inputLabel,
+                metrics.outputLabel,
+                metrics.thinkingLabel,
+                metrics.cacheTokensLabel,
+            ).joinToString("\u2002")
             Text(
-                text = metrics.cacheHitBadge,
-                style = ChatUsageBadgeTextStyle,
-                color = badgeColor,
+                text = labels,
+                modifier = Modifier.weight(1f, fill = false),
+                style = ChatUsageTextStyle,
+                color = TextSubtle,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(badgeBg)
+                    .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = metrics.cacheHitBadge,
+                    style = ChatUsageBadgeTextStyle,
+                    color = badgeColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (metrics.cacheAnomalies.isNotEmpty()) {
+                val badgeLabel = if (metrics.cacheAnomalies.size == 1) {
+                    "⚠ 缓存异常"
+                } else {
+                    "⚠ 缓存异常·${metrics.cacheAnomalies.size}"
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(warningBg)
+                        .border(0.5.dp, warningColor.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                        .clickable { showAnomalyDetails = !showAnomalyDetails }
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = ChatUsageBadgeTextStyle,
+                        color = warningColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (showAnomalyDetails && metrics.cacheAnomalies.isNotEmpty()) {
+            Text(
+                text = metrics.cacheAnomalies.joinToString("；") { item ->
+                    item.summary.ifBlank { item.code }
+                },
+                style = ChatUsageTextStyle,
+                color = warningColor,
             )
         }
     }
@@ -4553,17 +4595,20 @@ internal data class FormattedUsageMetrics(
     val cacheTokensLabel: String,
     val cacheHitPercent: Int,
     val cacheHitBadge: String,
+    val cacheAnomalies: List<AgentCacheAnomaly> = emptyList(),
     val summaryText: String,
 )
 
 /** 构建结构化 Token 明细，供紧凑展示与无障碍摘要共享单一数据源。 */
 internal fun buildFormattedUsageMetrics(replyUsage: ReplyUsage?): FormattedUsageMetrics? {
     val usage = replyUsage?.reported ?: return null
+    val anomalies = replyUsage.cacheAnomalies
     if (
         usage.inputTokens <= 0 &&
         usage.outputTokens <= 0 &&
         usage.thinkingTokens <= 0 &&
-        usage.cachedTokens <= 0
+        usage.cachedTokens <= 0 &&
+        anomalies.isEmpty()
     ) return null
     val cacheHitPercent = if (replyUsage.cacheHitInputTokens > 0) {
         ((replyUsage.cacheHitCachedTokens * 100L + replyUsage.cacheHitInputTokens / 2) / replyUsage.cacheHitInputTokens)
@@ -4583,6 +4628,9 @@ internal fun buildFormattedUsageMetrics(replyUsage: ReplyUsage?): FormattedUsage
         add(outputLabel)
         if (thinkingLabel != null) add(thinkingLabel)
         add("$cacheTokensLabel ($cacheHitBadge)")
+        if (anomalies.isNotEmpty()) {
+            add("⚠ 缓存异常：${anomalies.joinToString("；") { it.summary.ifBlank { it.code } }}")
+        }
     }.joinToString(" · ")
     return FormattedUsageMetrics(
         inputLabel = inputLabel,
@@ -4591,6 +4639,7 @@ internal fun buildFormattedUsageMetrics(replyUsage: ReplyUsage?): FormattedUsage
         cacheTokensLabel = cacheTokensLabel,
         cacheHitPercent = cacheHitPercent,
         cacheHitBadge = cacheHitBadge,
+        cacheAnomalies = anomalies,
         summaryText = summaryText,
     )
 }

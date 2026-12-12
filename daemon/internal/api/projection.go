@@ -73,14 +73,15 @@ type EventPart struct {
 }
 
 type UsageView struct {
-	InputTokens          int32 `json:"inputTokens,omitempty"`
-	OutputTokens         int32 `json:"outputTokens,omitempty"`
-	ThinkingTokens       int32 `json:"thinkingTokens,omitempty"`
-	CachedTokens         int32 `json:"cachedTokens,omitempty"`
-	CacheWriteTokens     int64 `json:"cacheWriteTokens,omitempty"`
-	TotalTokens          int32 `json:"totalTokens,omitempty"`
-	EstimatedInputTokens int32 `json:"estimatedInputTokens,omitempty"`
-	ProviderWindowTokens int32 `json:"providerWindowTokens,omitempty"`
+	InputTokens          int32                                `json:"inputTokens,omitempty"`
+	OutputTokens         int32                                `json:"outputTokens,omitempty"`
+	ThinkingTokens       int32                                `json:"thinkingTokens,omitempty"`
+	CachedTokens         int32                                `json:"cachedTokens,omitempty"`
+	CacheWriteTokens     int64                                `json:"cacheWriteTokens,omitempty"`
+	TotalTokens          int32                                `json:"totalTokens,omitempty"`
+	EstimatedInputTokens int32                                `json:"estimatedInputTokens,omitempty"`
+	ProviderWindowTokens int32                                `json:"providerWindowTokens,omitempty"`
+	CacheAnomalies       []contracts.PromptCacheAnomalyRecord `json:"cacheAnomalies,omitempty"`
 }
 
 type EventView struct {
@@ -443,6 +444,12 @@ func (p *projector) project(event *session.Event) EventView {
 		view.Usage.EstimatedInputTokens = int32(min(estimated, math.MaxInt32))
 		view.Usage.ProviderWindowTokens = int32(min(window, math.MaxInt32))
 	}
+	if anomalies := extractPromptCacheAnomalies(event.CustomMetadata); len(anomalies) > 0 {
+		if view.Usage == nil {
+			view.Usage = &UsageView{}
+		}
+		view.Usage.CacheAnomalies = anomalies
+	}
 	if hasResponsePart || view.Reset {
 		view.ResponseID = responseID
 		if !event.Partial {
@@ -455,6 +462,41 @@ func (p *projector) project(event *session.Event) EventView {
 type positionedHostedToolStatus struct {
 	part      EventPart
 	partIndex int
+}
+
+func extractPromptCacheAnomalies(metadata map[string]any) []contracts.PromptCacheAnomalyRecord {
+	if metadata == nil {
+		return nil
+	}
+	raw := metadata[contracts.PromptCacheAnomaliesMetadataKey]
+	if raw == nil {
+		return nil
+	}
+	var out []contracts.PromptCacheAnomalyRecord
+	switch typed := raw.(type) {
+	case []contracts.PromptCacheAnomalyRecord:
+		for _, item := range typed {
+			if strings.TrimSpace(item.Code) == "" {
+				continue
+			}
+			out = append(out, item)
+		}
+	case []any:
+		for _, item := range typed {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			code, _ := m["code"].(string)
+			summary, _ := m["summary"].(string)
+			code = strings.TrimSpace(code)
+			if code == "" {
+				continue
+			}
+			out = append(out, contracts.PromptCacheAnomalyRecord{Code: code, Summary: strings.TrimSpace(summary)})
+		}
+	}
+	return out
 }
 
 func extractOrderedHostedToolStatuses(raw any) []positionedHostedToolStatus {

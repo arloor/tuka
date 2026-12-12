@@ -17,6 +17,7 @@ const (
 	metricLLMTokenUsage         = "gen_ai.client.token.usage"
 	metricLLMOperationDuration  = "gen_ai.client.operation.duration"
 	metricLLMChatExceptions     = "gen_ai.chat_completions.exceptions"
+	metricLLMCacheAnomalies     = "gen_ai.client.prompt_cache.anomaly.count"
 	metricLLMProtocolAnomalies  = "gen_ai.client.protocol.anomaly.count"
 	metricAPMPlusSpanLatency    = "apmplus_span_latency"
 	metricAPMPlusToolTokenUsage = "apmplus_tool_token_usage"
@@ -41,6 +42,7 @@ type Metrics struct {
 	operationDuration metric.Float64Histogram
 	chatExceptions    metric.Int64Counter
 	protocolAnomalies metric.Int64Counter
+	cacheAnomalies    metric.Int64Counter
 	spanLatency       metric.Float64Histogram
 	toolTokenUsage    metric.Float64Histogram
 }
@@ -85,6 +87,13 @@ func newMetrics(meter metric.Meter) (*Metrics, error) {
 	); err != nil {
 		return nil, fmt.Errorf("create %s: %w", metricLLMProtocolAnomalies, err)
 	}
+	if m.cacheAnomalies, err = meter.Int64Counter(
+		metricLLMCacheAnomalies,
+		metric.WithDescription("Number of non-fatal LLM prompt cache anomalies"),
+		metric.WithUnit("count"),
+	); err != nil {
+		return nil, fmt.Errorf("create %s: %w", metricLLMCacheAnomalies, err)
+	}
 	if m.spanLatency, err = meter.Float64Histogram(
 		metricAPMPlusSpanLatency,
 		metric.WithDescription("Latency of span"),
@@ -108,7 +117,7 @@ func newMetrics(meter metric.Meter) (*Metrics, error) {
 // keys (gen_ai_system, gen_ai_response_model, ...) keep veadk's
 // underscore-style naming, which APMPlus requires. As in veadk, invocation
 // count, token usage, and duration are only recorded when the provider
-// returned usage metadata. Protocol anomalies are recorded independently.
+// returned usage metadata. Anomalies are recorded independently.
 func (m *Metrics) RecordLLMCall(system, serverAddress, responseModel string, stream bool, usage contracts.TokenUsage, diagnostics contracts.LLMCallDiagnostics, durationSeconds float64, callErr error) {
 	if m == nil {
 		return
@@ -130,6 +139,12 @@ func (m *Metrics) RecordLLMCall(system, serverAddress, responseModel string, str
 		if count > 0 {
 			m.protocolAnomalies.Add(ctx, count, attrs,
 				metric.WithAttributes(attribute.String("gen_ai_protocol_anomaly_type", anomalyType)))
+		}
+	}
+	for anomalyType, count := range diagnostics.CacheAnomalies {
+		if count > 0 {
+			m.cacheAnomalies.Add(ctx, count, attrs,
+				metric.WithAttributes(attribute.String("gen_ai_cache_anomaly_type", anomalyType)))
 		}
 	}
 	if usage.InputTokens <= 0 && usage.OutputTokens <= 0 && usage.TotalTokens <= 0 {

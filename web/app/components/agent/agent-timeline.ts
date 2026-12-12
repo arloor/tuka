@@ -14,6 +14,11 @@ import {
   toolPartLocationKey,
 } from "~/components/agent/agent-view";
 
+export interface CacheAnomaly {
+  code: string;
+  summary: string;
+}
+
 export interface ParsedUsage {
   totalTokens: number;
   inputTokens: number;
@@ -25,6 +30,26 @@ export interface ParsedUsage {
   cacheHitEstimated: boolean;
   estimatedInputTokens?: number;
   providerWindowTokens?: number;
+  cacheAnomalies?: CacheAnomaly[];
+}
+
+function mergeCacheAnomalies(
+  existing: CacheAnomaly[] | undefined,
+  incoming: CacheAnomaly[] | undefined
+): CacheAnomaly[] | undefined {
+  if (!incoming?.length) return existing;
+  const merged = existing ? [...existing] : [];
+  for (const item of incoming) {
+    if (!item.code && !item.summary) continue;
+    if (
+      !merged.some(
+        (seen) => seen.code === item.code && seen.summary === item.summary
+      )
+    ) {
+      merged.push(item);
+    }
+  }
+  return merged.length > 0 ? merged : undefined;
 }
 
 export type ActivityStep =
@@ -416,7 +441,29 @@ export function parseUsage(event: AgentEvent): ParsedUsage | null {
   const total = readNumber(["totalTokens", "total_tokens"]);
   const estimated = readNumber(["estimatedInputTokens"]);
   const window = readNumber(["providerWindowTokens"]);
-  if (input === undefined && output === undefined && total === undefined && !estimated && !window) return null;
+  const rawAnomalies = Array.isArray(record.cacheAnomalies)
+    ? record.cacheAnomalies
+    : [];
+  const cacheAnomalies: CacheAnomaly[] = [];
+  for (const item of rawAnomalies) {
+    const entry = asRecord(item);
+    if (!entry) continue;
+    const code = typeof entry.code === "string" ? entry.code.trim() : "";
+    const summary =
+      typeof entry.summary === "string" ? entry.summary.trim() : "";
+    if (!code && !summary) continue;
+    cacheAnomalies.push({ code, summary });
+  }
+  if (
+    input === undefined &&
+    output === undefined &&
+    total === undefined &&
+    !estimated &&
+    !window &&
+    cacheAnomalies.length === 0
+  ) {
+    return null;
+  }
 
   const thinking =
     readNumber([
@@ -450,6 +497,7 @@ export function parseUsage(event: AgentEvent): ParsedUsage | null {
     cacheHitEstimated: Boolean(cacheHitEstimate),
     ...(estimated ? { estimatedInputTokens: estimated } : {}),
     ...(window ? { providerWindowTokens: window } : {}),
+    ...(cacheAnomalies.length > 0 ? { cacheAnomalies } : {}),
   };
 }
 
@@ -598,7 +646,13 @@ export function buildAgentTimeline(
     if (!event.partial) {
       const eventUsage = parseUsage(event);
       if (eventUsage) {
-        assistantUsage = eventUsage;
+        const mergedAnomalies = mergeCacheAnomalies(
+          assistantUsage?.cacheAnomalies,
+          eventUsage.cacheAnomalies
+        );
+        assistantUsage = mergedAnomalies
+          ? { ...eventUsage, cacheAnomalies: mergedAnomalies }
+          : eventUsage;
       }
     }
     if (event.partial) {

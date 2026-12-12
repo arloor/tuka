@@ -1,5 +1,5 @@
 use crate::api::client::ApiClient;
-use crate::api::types::UsageView;
+use crate::api::types::{CacheAnomalyView, UsageView};
 use crate::state::patch::{FileOp, PatchFile};
 use crate::state::session_vm::{
     DisplayTurn, SessionViewModel, ToolCallItem, TurnSegment, WorkCommand, WorkDocument,
@@ -696,6 +696,46 @@ pub struct ReplyUsage {
     cache_hit_estimated: bool,
 }
 
+fn merge_cache_anomalies(target: &mut Vec<CacheAnomalyView>, incoming: &[CacheAnomalyView]) {
+    for item in incoming {
+        if item.code.trim().is_empty() && item.summary.trim().is_empty() {
+            continue;
+        }
+        if !target
+            .iter()
+            .any(|existing| existing.code == item.code && existing.summary == item.summary)
+        {
+            target.push(item.clone());
+        }
+    }
+}
+
+fn cache_anomaly_badge_text(anomalies: &[CacheAnomalyView]) -> Option<String> {
+    match anomalies.len() {
+        0 => None,
+        1 => Some("⚠ 缓存异常".to_string()),
+        n => Some(format!("⚠ 缓存异常 · {n}")),
+    }
+}
+
+fn cache_anomaly_tooltip_text(anomalies: &[CacheAnomalyView]) -> Option<String> {
+    if anomalies.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = anomalies
+        .iter()
+        .map(|item| {
+            let text = if item.summary.trim().is_empty() {
+                item.code.as_str()
+            } else {
+                item.summary.as_str()
+            };
+            format!("• {text}")
+        })
+        .collect();
+    Some(format!("上下文缓存异常：\n{}", lines.join("\n")))
+}
+
 impl ReplyUsage {
     fn from_usage(usage: &UsageView, has_hosted_tool: bool) -> Self {
         let estimated = has_hosted_tool && usage.estimated_input_tokens > 0;
@@ -723,11 +763,19 @@ impl ReplyUsage {
     }
 
     fn for_reply(turns: &[DisplayTurn]) -> Option<Self> {
-        turns
+        let mut last = turns
             .iter()
             .rev()
             .filter(|turn| is_model_request(turn))
-            .find_map(Self::for_request)
+            .find_map(Self::for_request)?;
+        let mut anomalies = Vec::new();
+        for turn in turns.iter().filter(|turn| is_model_request(turn)) {
+            if let Some(usage) = completed_usage(turn) {
+                merge_cache_anomalies(&mut anomalies, &usage.cache_anomalies);
+            }
+        }
+        last.reported.cache_anomalies = anomalies;
+        Some(last)
     }
 
     pub fn from_subagent_usage_json(val: &serde_json::Value) -> Option<Self> {
@@ -793,6 +841,10 @@ impl ReplyUsage {
         self.cache_hit_input = self.cache_hit_input.saturating_add(other.cache_hit_input);
         self.cache_hit_cached = self.cache_hit_cached.saturating_add(other.cache_hit_cached);
         self.cache_hit_estimated |= other.cache_hit_estimated;
+        merge_cache_anomalies(
+            &mut self.reported.cache_anomalies,
+            &other.reported.cache_anomalies,
+        );
     }
 
     pub fn for_session(
@@ -822,7 +874,9 @@ impl ReplyUsage {
                 }
             }
         }
-        (count > 0 && total.effective_total_tokens() > 0).then_some(total)
+        (count > 0
+            && (total.effective_total_tokens() > 0 || !total.reported.cache_anomalies.is_empty()))
+            .then_some(total)
     }
 
     fn effective_total_tokens(&self) -> i32 {
@@ -1599,6 +1653,20 @@ fn usage_details(reply_usage: &ReplyUsage) -> String {
         let suffix = if estimated { " 预估" } else { "" };
         details.push_str(&format!(" ({pct}%{suffix})"));
     }
+    if !usage.cache_anomalies.is_empty() {
+        let summaries: Vec<&str> = usage
+            .cache_anomalies
+            .iter()
+            .map(|a| {
+                if a.summary.trim().is_empty() {
+                    a.code.as_str()
+                } else {
+                    a.summary.as_str()
+                }
+            })
+            .collect();
+        details.push_str(&format!(" · ⚠ 缓存异常：{}", summaries.join("；")));
+    }
     details
 }
 
@@ -1610,6 +1678,7 @@ struct UsageInlineDisplay {
     thinking: Option<String>,
     cached: String,
     cache_hit_badge: Option<(String, bool)>,
+    cache_anomaly_badge: Option<(String, String)>,
     aria_label: String,
 }
 
@@ -1632,6 +1701,8 @@ impl UsageInlineDisplay {
         } else {
             details
         };
+        let cache_anomaly_badge = cache_anomaly_badge_text(&usage.cache_anomalies)
+            .zip(cache_anomaly_tooltip_text(&usage.cache_anomalies));
         Self {
             total: show_total.then(|| format!("{} tok", format_compact_tokens(total_tokens))),
             input: format!("↑ {}", format_compact_tokens(usage.input_tokens)),
@@ -1640,6 +1711,7 @@ impl UsageInlineDisplay {
                 .then(|| format!("思考 {}", format_compact_tokens(usage.thinking_tokens))),
             cached: format!("缓存 {}", format_compact_tokens(usage.cached_tokens)),
             cache_hit_badge: reply_usage.cache_hit_badge(),
+            cache_anomaly_badge,
             aria_label,
         }
     }
@@ -1657,6 +1729,7 @@ fn render_usage_inline_inner(
     let is_dark = theme.mode.is_dark();
     let quiet = crate::ui::theme::quiet_text(is_dark);
     let separator_color = quiet.opacity(0.45);
+    let id_shared: SharedString = id.into();
     let display = UsageInlineDisplay::from_usage(reply_usage, show_total, request_number);
     let sep = || {
         div()
@@ -1667,7 +1740,7 @@ fn render_usage_inline_inner(
     };
 
     let mut row = h_flex()
-        .id(named_id(id.into()))
+        .id(named_id(id_shared.clone()))
         .role(Role::Status)
         .aria_label(display.aria_label)
         .items_center()
@@ -1713,6 +1786,23 @@ fn render_usage_inline_inner(
                 } else {
                     quiet
                 })
+                .child(badge_text),
+        );
+    }
+    if let Some((badge_text, tooltip_text)) = display.cache_anomaly_badge {
+        cache_group = cache_group.child(
+            div()
+                .id(named_id(format!("{id_shared}:cache-anomaly")))
+                .tooltip(move |window, cx| Tooltip::new(tooltip_text.clone()).build(window, cx))
+                .px_1p5()
+                .py_px()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.warning.opacity(0.32))
+                .bg(theme.warning.opacity(if is_dark { 0.16 } else { 0.10 }))
+                .text_size(rems(11. / typography::REM_BASE_PX))
+                .font_medium()
+                .text_color(theme.warning)
                 .child(badge_text),
         );
     }
@@ -1772,8 +1862,13 @@ pub fn render_usage_compact_pill(
         Some((pct, _)) => format!("{} ({pct})", display.cached),
         None => display.cached.clone(),
     });
-    let tooltip_text = detail_parts.join(" · ");
+    let mut tooltip_text = detail_parts.join(" · ");
+    if let Some((_, anomaly_tip)) = &display.cache_anomaly_badge {
+        tooltip_text.push_str("\n\n");
+        tooltip_text.push_str(anomaly_tip);
+    }
 
+    let has_anomaly = display.cache_anomaly_badge.is_some();
     let mut pill = h_flex()
         .id(named_id(id.into()))
         .role(Role::Status)
@@ -1787,7 +1882,11 @@ pub fn render_usage_compact_pill(
         .rounded_full()
         .bg(theme.popover.opacity(0.65))
         .border_1()
-        .border_color(card_border.opacity(0.8))
+        .border_color(if has_anomaly {
+            theme.warning.opacity(0.45)
+        } else {
+            card_border.opacity(0.8)
+        })
         .text_size(typography::META)
         .text_color(quiet)
         .child(total_label);
@@ -1810,6 +1909,21 @@ pub fn render_usage_compact_pill(
                 } else {
                     quiet
                 })
+                .child(badge_text),
+        );
+    }
+    if let Some((badge_text, _)) = display.cache_anomaly_badge {
+        pill = pill.child(
+            div()
+                .px_1p5()
+                .py_px()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.warning.opacity(0.32))
+                .bg(theme.warning.opacity(if is_dark { 0.16 } else { 0.10 }))
+                .text_size(rems(11. / typography::REM_BASE_PX))
+                .font_medium()
+                .text_color(theme.warning)
                 .child(badge_text),
         );
     }
@@ -5562,6 +5676,36 @@ mod tests {
         assert_eq!(session.reported.cached_tokens, 12_000);
         // Hosted call contributes 5_000/5_000 (estimated), plain call contributes 4_000/15_000 => 9_000/20_000 = 45% (预估)
         assert_eq!(session.cache_hit_pct(), Some((45, true)));
+    }
+
+    #[test]
+    fn cache_anomalies_aggregate_across_reply_and_session() {
+        use serde_json::json;
+        let vm = replay(json!([
+            {"id":"u1","author":"user","parts":[{"type":"text","text":"查一下"}]},
+            {"id":"a1","author":"assistant","parts":[
+                {"type":"tool_call","callId":"c1","name":"Read","args":{"path":"a.go"}},
+                {"type":"tool_result","callId":"c1","name":"Read","result":{"ok":true}}
+            ],"usage":{"inputTokens":6000,"outputTokens":80,"cachedTokens":0,"totalTokens":6080,"cacheAnomalies":[
+                {"code":"system_mutated","summary":"系统提示词发生变化（100B → 120B）"}
+            ]}},
+            {"id":"a2","author":"assistant","parts":[
+                {"type":"text","text":"查完了"}
+            ],"usage":{"inputTokens":6500,"outputTokens":100,"cachedTokens":5800,"totalTokens":6600}}
+        ]));
+        let reply_turns: Vec<DisplayTurn> = vm.turns.iter().skip(1).cloned().collect();
+        let reply = ReplyUsage::for_reply(&reply_turns).unwrap();
+        assert_eq!(reply.reported.cache_anomalies.len(), 1);
+        assert_eq!(reply.reported.cache_anomalies[0].code, "system_mutated");
+        let display = UsageInlineDisplay::from_usage(&reply, false, None);
+        assert_eq!(
+            display.cache_anomaly_badge.as_ref().map(|(b, _)| b.as_str()),
+            Some("⚠ 缓存异常")
+        );
+        assert!(display.aria_label.contains("系统提示词发生变化"));
+
+        let session = ReplyUsage::for_session(&vm.turns, &HashMap::new()).unwrap();
+        assert_eq!(session.reported.cache_anomalies.len(), 1);
     }
 
     #[test]

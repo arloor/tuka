@@ -370,3 +370,82 @@ func TestWorkerCrashIsReported(t *testing.T) {
 		t.Fatal("worker crash incorrectly reported as completed")
 	}
 }
+
+type cacheKeyRecordingBackend struct {
+	calls atomic.Int32
+	keys  []string
+}
+
+func (*cacheKeyRecordingBackend) ID() string              { return "cache-fixture" }
+func (*cacheKeyRecordingBackend) Kind() tukemodel.BackendKind { return tukemodel.BackendKind("fixture") }
+func (*cacheKeyRecordingBackend) DiscoverModels(context.Context) ([]tukemodel.ModelDescriptor, error) {
+	return nil, nil
+}
+func (*cacheKeyRecordingBackend) Capabilities(context.Context, string) (tukemodel.Capabilities, error) {
+	return tukemodel.Capabilities{}, nil
+}
+func (b *cacheKeyRecordingBackend) Stream(_ context.Context, req tukemodel.Request) (tukemodel.EventStream, error) {
+	b.keys = append(b.keys, req.PromptCacheKey)
+	call := b.calls.Add(1)
+	return func(yield func(tukemodel.StreamEvent, error) bool) {
+		yield(tukemodel.StreamEvent{Type: tukemodel.EventResponseStart, ResponseID: fmt.Sprintf("resp-%d", call), Model: req.Model}, nil)
+		if call == 1 {
+			yield(tukemodel.StreamEvent{Type: tukemodel.EventToolCallEnd, ToolCall: &tukemodel.ToolCall{
+				ID: "call-1", Name: "probe", Arguments: []byte(`{"value":"step1"}`),
+			}}, nil)
+			yield(tukemodel.StreamEvent{Type: tukemodel.EventResponseDone, Model: req.Model, Finish: &tukemodel.Finish{Reason: "tool_call"}}, nil)
+			return
+		}
+		yield(tukemodel.StreamEvent{Type: tukemodel.EventTextStart}, nil)
+		yield(tukemodel.StreamEvent{Type: tukemodel.EventTextDelta, Delta: "done"}, nil)
+		yield(tukemodel.StreamEvent{Type: tukemodel.EventTextEnd}, nil)
+		yield(tukemodel.StreamEvent{Type: tukemodel.EventResponseDone, Model: req.Model, Finish: &tukemodel.Finish{Reason: "stop"}}, nil)
+	}, nil
+}
+
+func TestWorkerPreservesPromptCacheKeyAcrossSubprocessSteps(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runWithExecutable := func(executable string) []string {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		sessions := session.InMemoryService()
+		if _, err := sessions.Create(ctx, &session.CreateRequest{AppName: "worker_cache", UserID: "u", SessionID: "s"}); err != nil {
+			t.Fatal(err)
+		}
+		probe, err := functiontool.New(functiontool.Config{Name: "probe", Description: "probe"}, func(_ agent.Context, args struct {
+			Value string `json:"value"`
+		}) (map[string]any, error) {
+			return map[string]any{"echo": args.Value}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend := &cacheKeyRecordingBackend{}
+		bridge := &adkbridge.Bridge{Backend: backend, DefaultModel: "gpt-6.2-sol"}
+		r, err := New(llmagent.Config{Name: "worker_cache", Instruction: "stable", Model: bridge, Tools: []tool.Tool{probe}}, executable, nil, sessions, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, err := range r.Run(ctx, "u", "s", genai.NewContentFromText("go", genai.RoleUser), agent.RunConfig{MaxLLMCalls: 4}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return backend.keys
+	}
+
+	inProcessKeys := runWithExecutable("")
+	subprocessKeys := runWithExecutable(exe)
+	if len(inProcessKeys) != 2 || len(subprocessKeys) != 2 {
+		t.Fatalf("keys len = %d / %d, want 2 each", len(inProcessKeys), len(subprocessKeys))
+	}
+	if subprocessKeys[0] == "" || subprocessKeys[0] != subprocessKeys[1] {
+		t.Fatalf("subprocess worker lost or rotated PromptCacheKey: %v", subprocessKeys)
+	}
+	if subprocessKeys[0] != inProcessKeys[0] {
+		t.Fatalf("subprocess key %q != in-process key %q", subprocessKeys[0], inProcessKeys[0])
+	}
+}

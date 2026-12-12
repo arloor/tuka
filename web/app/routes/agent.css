@@ -4319,6 +4319,37 @@
   font-size: 11px;
 }
 
+.agent-cache-anomaly-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-cache-anomaly-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.agent-cache-anomaly-badge:hover {
+  background: rgba(245, 158, 11, 0.22);
+}
+
+.agent-cache-anomaly-detail {
+  color: #fbbf24;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 @media (max-width: 760px) {
   .agent-message.is-user .agent-message-tools {
     opacity: 1;

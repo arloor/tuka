@@ -267,6 +267,15 @@ pub struct EventPart {
     pub height: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheAnomalyView {
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageView {
@@ -286,11 +295,16 @@ pub struct UsageView {
     pub estimated_input_tokens: i32,
     #[serde(default)]
     pub provider_window_tokens: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache_anomalies: Vec<CacheAnomalyView>,
 }
 
 impl UsageView {
     pub fn has_tokens(&self) -> bool {
-        self.total_tokens > 0 || self.estimated_input_tokens > 0 || self.provider_window_tokens > 0
+        self.total_tokens > 0
+            || self.estimated_input_tokens > 0
+            || self.provider_window_tokens > 0
+            || !self.cache_anomalies.is_empty()
     }
 }
 

@@ -61,6 +61,7 @@ import {
   toolExecutionIsInterrupted,
   type ActivityStep,
   type AssistantSegment,
+  type CacheAnomaly,
   type ParsedUsage,
   type TimelineBlock,
 } from "~/components/agent/agent-timeline";
@@ -3750,7 +3751,9 @@ export const EventMessage = memo(function EventMessage({
     );
   }
 
-  const usageLabel = formatUsageTokens(parseUsage(event));
+  const parsedUsage = parseUsage(event);
+  const usageLabel = formatUsageTokens(parsedUsage);
+  const eventCacheAnomalies = parsedUsage?.cacheAnomalies;
   const renderedParts: ReactNode[] = [];
   let partIndex = 0;
   while (partIndex < event.parts.length) {
@@ -3907,7 +3910,7 @@ export const EventMessage = memo(function EventMessage({
             <span>{formatAgentError(event.error)}</span>
           </div>
         )}
-        {!event.partial && (copyableText || usageLabel) && (
+        {!event.partial && (copyableText || usageLabel || Boolean(eventCacheAnomalies?.length)) && (
           <div className="agent-message-tools">
             {copyableText && (
               <button
@@ -3930,6 +3933,7 @@ export const EventMessage = memo(function EventMessage({
             {usageLabel && (
               <span className="agent-usage-label">{usageLabel}</span>
             )}
+            <CacheAnomalyBadge anomalies={eventCacheAnomalies} />
           </div>
         )}
       </div>
@@ -4324,14 +4328,50 @@ const ThinkingSegmentView = memo(function ThinkingSegmentView({
   );
 });
 
+const CacheAnomalyBadge = memo(function CacheAnomalyBadge({
+  anomalies,
+}: {
+  anomalies?: CacheAnomaly[] | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (!anomalies || anomalies.length === 0) return null;
+  const details = anomalies.map((item) => item.summary || item.code);
+  const label =
+    anomalies.length === 1
+      ? "⚠ 缓存异常"
+      : `⚠ 缓存异常 · ${anomalies.length}`;
+  const title = `上下文缓存异常：\n${details.map((line) => `• ${line}`).join("\n")}`;
+
+  return (
+    <span className="agent-cache-anomaly-wrap">
+      <button
+        type="button"
+        className="agent-cache-anomaly-badge"
+        title={title}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        {label}
+      </button>
+      {expanded && (
+        <span className="agent-cache-anomaly-detail" role="status">
+          {details.join("；")}
+        </span>
+      )}
+    </span>
+  );
+});
+
 const AssistantBodySegmentView = memo(function AssistantBodySegmentView({
   event,
   onImageOpen,
   footerUsageLabel,
+  footerCacheAnomalies,
 }: {
   event: AgentEvent;
   onImageOpen: (images: ViewedImage[], initialIndex: number) => void;
   footerUsageLabel: string | null;
+  footerCacheAnomalies?: CacheAnomaly[] | null;
 }) {
   const { target: activeTukaTarget, sessionId: activeAssetSessionId } =
     useContext(TukaAssetContext);
@@ -4411,7 +4451,13 @@ const AssistantBodySegmentView = memo(function AssistantBodySegmentView({
     }
   });
 
-  const showTools = !event.partial && Boolean(copyableText || footerUsageLabel);
+  const showTools =
+    !event.partial &&
+    Boolean(
+      copyableText ||
+        footerUsageLabel ||
+        (footerCacheAnomalies && footerCacheAnomalies.length > 0)
+    );
 
   return (
     <div className="agent-body-segment">
@@ -4452,6 +4498,7 @@ const AssistantBodySegmentView = memo(function AssistantBodySegmentView({
           {footerUsageLabel && (
             <span className="agent-usage-label">{footerUsageLabel}</span>
           )}
+          <CacheAnomalyBadge anomalies={footerCacheAnomalies} />
         </div>
       )}
     </div>
@@ -4483,9 +4530,10 @@ const AssistantTimelineBlockView = memo(function AssistantTimelineBlockView({
     () => formatUsageTokens(block.aggregatedUsage),
     [block.aggregatedUsage]
   );
+  const cacheAnomalies = block.aggregatedUsage?.cacheAnomalies;
   const lastSegment = block.segments[block.segments.length - 1];
   const usageAttachedToLastBody =
-    Boolean(usageLabel) &&
+    (Boolean(usageLabel) || Boolean(cacheAnomalies?.length)) &&
     lastSegment?.kind === "body" &&
     !lastSegment.event.partial;
 
@@ -4546,6 +4594,9 @@ const AssistantTimelineBlockView = memo(function AssistantTimelineBlockView({
               footerUsageLabel={
                 isLast && usageAttachedToLastBody ? usageLabel : null
               }
+              footerCacheAnomalies={
+                isLast && usageAttachedToLastBody ? cacheAnomalies : null
+              }
             />
           );
         })}
@@ -4556,9 +4607,12 @@ const AssistantTimelineBlockView = memo(function AssistantTimelineBlockView({
             <span />
           </div>
         )}
-        {usageLabel && !usageAttachedToLastBody && (
+        {(usageLabel || Boolean(cacheAnomalies?.length)) && !usageAttachedToLastBody && (
           <div className="agent-message-tools">
-            <span className="agent-usage-label">{usageLabel}</span>
+            {usageLabel && (
+              <span className="agent-usage-label">{usageLabel}</span>
+            )}
+            <CacheAnomalyBadge anomalies={cacheAnomalies} />
           </div>
         )}
       </div>

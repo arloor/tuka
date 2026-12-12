@@ -88,6 +88,42 @@ describe("cache hit rate", () => {
     const cacheMiss = { ...hostedCall, usage: { inputTokens: 50_000, estimatedInputTokens: 5_000 } };
     assert.match(formatUsageTokens(parseUsage(cacheMiss)) ?? "", /缓存 0 \(0% 预估\)$/);
   });
+
+  it("parses and aggregates cache anomalies across multi-call assistant blocks", () => {
+    const pollutedStep: AgentEvent = {
+      id: "call-1",
+      author: "assistant",
+      partial: false,
+      parts: [{ type: "tool_call", callId: "c1", name: "Read", args: { path: "a.go" } }],
+      usage: {
+        inputTokens: 6_000,
+        outputTokens: 80,
+        cachedTokens: 0,
+        totalTokens: 6_080,
+        cacheAnomalies: [
+          { code: "system_mutated", summary: "系统提示词发生变化（100B → 120B）" },
+        ],
+      },
+    };
+    const cleanFinal: AgentEvent = {
+      id: "call-2",
+      author: "assistant",
+      partial: false,
+      parts: [{ type: "text", text: "完成" }],
+      usage: {
+        inputTokens: 6_500,
+        outputTokens: 100,
+        cachedTokens: 5_800,
+        totalTokens: 6_600,
+      },
+    };
+    const events = [pollutedStep, cleanFinal];
+    const [block] = buildAgentTimeline(events, buildToolExecutionIndex(events), false);
+    assert.equal(block?.kind, "assistant");
+    assert.deepEqual(block.aggregatedUsage?.cacheAnomalies, [
+      { code: "system_mutated", summary: "系统提示词发生变化（100B → 120B）" },
+    ]);
+  });
 });
 
 describe("agent-timeline activity running state", () => {

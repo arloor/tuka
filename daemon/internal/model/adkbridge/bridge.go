@@ -68,7 +68,10 @@ type Bridge struct {
 	Observer CallObserver
 	// Enricher, when set, annotates the active tracing span with the
 	// request and final response of each call. Nil disables enrichment.
-	Enricher SpanEnricher
+	Enricher       SpanEnricher
+	OnCacheAnomaly func(PromptCacheAnomaly)
+	Now            func() time.Time
+	cacheGuard     promptCacheGuard
 }
 
 // CallObserver is notified once per GenerateContent call, after the
@@ -307,15 +310,30 @@ func (b *Bridge) GenerateContent(ctx context.Context, request *model.LLMRequest,
 		canonical.RequestTimeout = b.RequestTimeout
 		canonical.PromptCacheKey = promptCacheKey(ctx, canonical.Model)
 		callStart := time.Now()
+		cacheCheck := b.cacheGuard.checkBefore(canonical.PromptCacheKey, canonical, promptCacheToolScope(ctx), compactResult.Compacted, b.now())
 		var callErr error
 		var usage contracts.TokenUsage
 		var diagnostics contracts.LLMCallDiagnostics
+		var cacheAnomalyRecords []contracts.PromptCacheAnomalyRecord
+		usageSeen := false
+		done := false
+		cacheRecorded := false
 		observedModel := canonical.Model
-		if b.Observer != nil {
-			defer func() {
-				b.Observer.ObserveLLMCall(observedModel, stream, usage, diagnostics, time.Since(callStart), callErr)
-			}()
+		for _, anomaly := range cacheCheck.anomalies {
+			b.reportCacheAnomaly(ctx, &diagnostics, anomaly)
+			cacheAnomalyRecords = append(cacheAnomalyRecords, anomaly.Record())
 		}
+		defer func() {
+			if done && callErr == nil && !cacheRecorded {
+				cacheRecorded = true
+				if anomaly := b.cacheGuard.recordAfter(canonical.PromptCacheKey, cacheCheck, usage, usageSeen, nil, b.now()); anomaly != nil {
+					b.reportCacheAnomaly(ctx, &diagnostics, *anomaly)
+				}
+			}
+			if b.Observer != nil {
+				b.Observer.ObserveLLMCall(observedModel, stream, usage, diagnostics, time.Since(callStart), callErr)
+			}
+		}()
 		innerYield := yield
 		yield = func(resp *model.LLMResponse, err error) bool {
 			if err != nil && callErr == nil {
@@ -339,10 +357,8 @@ func (b *Bridge) GenerateContent(ctx context.Context, request *model.LLMRequest,
 		var stableResponseID string
 		var responseModel string
 		var finish genai.FinishReason
-		usageSeen := false
 		var initialInputTokens, contextWindowTokens int64
 		started := false
-		done := false
 		partialEmitted := false
 		for event, streamErr := range events {
 			if streamErr != nil {
@@ -516,6 +532,13 @@ func (b *Bridge) GenerateContent(ctx context.Context, request *model.LLMRequest,
 					content.attachSignature(signature)
 				}
 				done = true
+				if !cacheRecorded && callErr == nil {
+					cacheRecorded = true
+					if anomaly := b.cacheGuard.recordAfter(canonical.PromptCacheKey, cacheCheck, usage, usageSeen, nil, b.now()); anomaly != nil {
+						b.reportCacheAnomaly(ctx, &diagnostics, *anomaly)
+						cacheAnomalyRecords = append(cacheAnomalyRecords, anomaly.Record())
+					}
+				}
 				metadata := responseMetadata(stableResponseID, responseModel)
 				if usageSeen {
 					if metadata == nil {
@@ -546,6 +569,12 @@ func (b *Bridge) GenerateContent(ctx context.Context, request *model.LLMRequest,
 						metadata = make(map[string]any, 1)
 					}
 					metadata[contracts.PromptCacheDiagnosticsMetadataKey] = event.PromptCacheDiagnostics
+				}
+				if len(cacheAnomalyRecords) > 0 {
+					if metadata == nil {
+						metadata = make(map[string]any, 1)
+					}
+					metadata[contracts.PromptCacheAnomaliesMetadataKey] = slices.Clone(cacheAnomalyRecords)
 				}
 				if b.ContextEstimator != nil {
 					if event.ModelVersion != "" && len(diagnostics.ProtocolAnomalies) == 0 && len(hostedStatuses) == 0 {
@@ -599,6 +628,37 @@ func (b *Bridge) GenerateContent(ctx context.Context, request *model.LLMRequest,
 		if !done {
 			yield(nil, contracts.E(contracts.ErrProviderProtocol, "model backend ended before response_done", nil))
 		}
+	}
+}
+
+func (b *Bridge) now() time.Time {
+	if b.Now != nil {
+		return b.Now()
+	}
+	return time.Now()
+}
+
+func (b *Bridge) reportCacheAnomaly(ctx context.Context, diagnostics *contracts.LLMCallDiagnostics, anomaly PromptCacheAnomaly) {
+	diagnostics.AddCacheAnomaly(anomaly.Code)
+	if b.Logger != nil {
+		// Explicit cache keys can come from callers, so only log their digest.
+		var keyHash string
+		if anomaly.CacheKey != "" {
+			sum := sha256.Sum256([]byte(anomaly.CacheKey))
+			keyHash = fmt.Sprintf("%x", sum[:16])
+		}
+		b.Logger.WarnContext(ctx, "prompt_cache_anomaly",
+			"code", anomaly.Code, "cache_key_hash", keyHash, "model", anomaly.Model,
+			"tool_scope", anomaly.ToolScope, "prev_tool_scope", anomaly.PrevToolScope,
+			"added_tools", anomaly.AddedTools, "removed_tools", anomaly.RemovedTools,
+			"schema_changed_tools", anomaly.SchemaChangedTools, "tools_reordered", anomaly.ToolsReordered,
+			"prev_system_bytes", anomaly.PrevSystemBytes, "curr_system_bytes", anomaly.CurrSystemBytes,
+			"system_diff_offset", anomaly.SystemDiffOffset, "mutated_history_index", anomaly.MutatedHistoryIndex,
+			"input_tokens", anomaly.InputTokens, "cache_read_tokens", anomaly.CacheReadTokens,
+			"prev_input_tokens", anomaly.PrevInputTokens, "elapsed_ms", anomaly.Elapsed.Milliseconds())
+	}
+	if b.OnCacheAnomaly != nil {
+		b.OnCacheAnomaly(anomaly)
 	}
 }
 

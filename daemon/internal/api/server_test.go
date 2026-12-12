@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1089,13 +1090,41 @@ func TestProjectorKeepsContextReadingsSeparateFromUsage(t *testing.T) {
 		contracts.ContextBudgetMarginTokensMetadataKey: float64(3000),
 	}
 	view := newProjector().project(event)
-	if got := view.Usage; got == nil || *got != (UsageView{InputTokens: 664174, OutputTokens: 2591, TotalTokens: 68000, EstimatedInputTokens: 60000, ProviderWindowTokens: 68000}) {
+	wantUsage := UsageView{InputTokens: 664174, OutputTokens: 2591, TotalTokens: 68000, EstimatedInputTokens: 60000, ProviderWindowTokens: 68000}
+	if got := view.Usage; got == nil || !reflect.DeepEqual(*got, wantUsage) {
 		t.Fatalf("usage = %+v", got)
 	}
 	event.UsageMetadata = nil
 	event.CustomMetadata = map[string]any{contracts.ContextBudgetMarginTokensMetadataKey: float64(3000)}
 	if got := newProjector().project(event).Usage; got != nil {
 		t.Fatalf("trace-only budget margin created API usage: %+v", got)
+	}
+}
+
+func TestProjectorExposesPromptCacheAnomalies(t *testing.T) {
+	live := session.NewEvent(t.Context(), "cache-anomaly-live")
+	live.CustomMetadata = map[string]any{
+		contracts.PromptCacheAnomaliesMetadataKey: []contracts.PromptCacheAnomalyRecord{
+			{Code: contracts.CacheAnomalySystemMutated, Summary: "系统提示词发生变化（100B → 120B）"},
+		},
+	}
+	liveView := newProjector().project(live)
+	if liveView.Usage == nil || len(liveView.Usage.CacheAnomalies) != 1 ||
+		liveView.Usage.CacheAnomalies[0].Code != contracts.CacheAnomalySystemMutated {
+		t.Fatalf("live cache anomalies projection = %+v", liveView.Usage)
+	}
+
+	persisted := session.NewEvent(t.Context(), "cache-anomaly-persisted")
+	persisted.UsageMetadata = &genai.GenerateContentResponseUsageMetadata{PromptTokenCount: 5000, TotalTokenCount: 5100}
+	persisted.CustomMetadata = map[string]any{
+		contracts.PromptCacheAnomaliesMetadataKey: []any{
+			map[string]any{"code": contracts.CacheAnomalyUnexpectedMiss, "summary": "前缀未变但缓存 0 命中（输入 5000 tok，距上轮 5s）"},
+		},
+	}
+	persistedView := newProjector().project(persisted)
+	if persistedView.Usage == nil || len(persistedView.Usage.CacheAnomalies) != 1 ||
+		persistedView.Usage.CacheAnomalies[0].Code != contracts.CacheAnomalyUnexpectedMiss {
+		t.Fatalf("persisted cache anomalies projection = %+v", persistedView.Usage)
 	}
 }
 

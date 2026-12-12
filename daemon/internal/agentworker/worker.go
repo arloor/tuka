@@ -252,7 +252,12 @@ func (r *Runner) Run(ctx context.Context, userID, sessionID string, content *gen
 					reply.Responses = []*model.LLMResponse{response}
 				}
 				if err == nil && response == nil {
-					for response, modelErr := range r.cfg.Model.GenerateContent(ctx, req.Request, false) {
+					modelCtx := workerModelContext{
+						Context: ctx,
+						session: stored.Session,
+						agent:   workerAgentIdentity{name: r.cfg.Name},
+					}
+					for response, modelErr := range r.cfg.Model.GenerateContent(modelCtx, req.Request, false) {
 						if modelErr != nil {
 							err = modelErr
 							break
@@ -430,6 +435,25 @@ func (m *compactingModel) GenerateContent(ctx context.Context, req *model.LLMReq
 		m.LLM.GenerateContent(ctx, req, stream)(yield)
 	}
 }
+
+// workerModelContext supplies the child session and agent identity expected by
+// adkbridge's promptCacheContext so subprocess workers keep stable
+// prompt_cache_key and SIWC session_id routing across every subagent step.
+type workerModelContext struct {
+	context.Context
+	session session.Session
+	agent   agent.Agent
+}
+
+func (c workerModelContext) Session() session.Session { return c.session }
+func (c workerModelContext) Agent() agent.Agent       { return c.agent }
+
+type workerAgentIdentity struct {
+	agent.Agent
+	name string
+}
+
+func (a workerAgentIdentity) Name() string { return a.name }
 
 // callContext binds callbacks to the child session rather than the parent chat.
 type callContext struct {

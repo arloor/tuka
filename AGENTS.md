@@ -114,3 +114,23 @@ Android 端到端真机/模拟器测试规范见 [`android/references/android-ap
 - **Argo CD / GitOps（`../settings`）**：
   - 修改 `../settings/k3s/` 前必须先 `git -C ../settings pull --ff-only`，修改后必须提交并推送到 GitHub。
   - k3s 中仅保留 `tuka-agent`（`replicas: 1`）；`web`、`android-bff` 统一由 `root@ttl.arloor.com` Docker Compose 托管。
+
+---
+
+## 6. Prompt Cache 与提示词稳定约束（`daemon/`）
+
+修改 `daemon/` 的系统提示词、工具装配、`BeforeModel` 回调或模型 Provider 适配层时，必须遵守以下前缀缓存（`Tools → SystemInstruction → 历史对话`）稳定原则：
+
+- **禁止动态切换 `SystemInstruction` 或写入高频变化字段**：
+  - `BeforeModel` 不得根据会话状态在多套系统提示词文案之间动态切换（例如 `daemon/internal/work/work.go` 统一保留单一静态提示词，工具操作细则下沉到静态工具描述）。
+  - 禁止在 `SystemInstruction` 中拼入精确到时分秒的时间戳、随机 ID、一次性审批提示或每轮变化的工作快照；日期/时区后缀必须保持按天稳定（`daemon/internal/agentapp/instruction.go`），需要精确时间时由模型按需调用 `current_time`。
+  - 每轮变化的动态上下文（如工作产物状态/快照 `work.BeforeModel`、用户实时引导 `hitl.InjectSteeringIntoRequest`、临时截图 `subagentvision.InjectIntoRequest`）必须以临时 `RoleUser` part 追加在 `req.Contents` **最末尾**（克隆末尾 Content、不回写持久化历史），避免改写 `SystemInstruction` 打穿全部历史对话的 KV Cache。
+- **保持常规对话的 `Tools` 声明列表稳定**：
+  - `Tools` 位于缓存前缀最前端，任意增删或重排工具声明都会连带打穿整个 `SystemInstruction` 与历史对话缓存。
+  - 正常 Auto 模式下禁止按条件动态隐藏或显示个别工具声明（如 `read_artifact`）；仅在明确切换权限边界的模式（如 `/plan`、`/keep` 只读模式）时才裁剪工具列表。
+- **GPT-6.2+ Responses API 的 `instructions` 放置位置与子代理缓存键红线**：
+  - **踩坑记录**：GPT-6.1 及之前版本会将 Responses API 顶层 `instructions` 拼在前缀并正常命中缓存；但从 **GPT-6.2（如 `gpt-6.2-sol`）** 起，顶层 `instructions` 会被服务端追加到 `input` 尾部且**永远不进 Prompt Cache**，导致系统提示词每轮全价未缓存计费。
+  - **实现约束**：`OpenAIOAuthProfile`（`daemon/internal/model/provider/openairesponses/backend.go`）必须将所有 `system` 消息留在 `input` 中并映射为 `role: "developer"`，**严禁**抽取到顶层 `instructions`；同时将稳定的 `PromptCacheKey` 同步写入 `session_id` HTTP 请求头，避免 Sign in with ChatGPT（Codex 后端）把多轮请求打散到不同推理节点（详见 [`docs/architecture.md`](docs/architecture.md)）。
+  - **子进程 Worker 缓存键**：通过 `daemon/internal/agentworker` 隔离运行子代理（如 `browser_agent`、`computer_agent`）时，调用 `Model.GenerateContent` 必须携带子会话与 Agent 身份上下文（`Session()` / `Agent()`）或显式 `adkbridge.WithPromptCacheKey`，确保子代理多步循环稳定生成 `PromptCacheKey` 与 `session_id` 请求头。
+- **保持历史消息前缀不可变**：
+  - 历史回放（`daemon/internal/model/adkbridge/history.go`）与多轮工具循环中不得回头改写已发送过的早期消息内容或顺序；需要释放上下文时走既定 Compaction 流程，而非逐轮微调历史前缀。

@@ -1,5 +1,6 @@
 package com.anonymous.stocknative.nativeapp.feature.agent
 
+import com.anonymous.stocknative.nativeapp.core.agent.AgentCacheAnomaly
 import com.anonymous.stocknative.nativeapp.core.agent.AgentEvent
 import com.anonymous.stocknative.nativeapp.core.agent.AgentPart
 import com.anonymous.stocknative.nativeapp.core.agent.AgentUsage
@@ -301,13 +302,30 @@ internal data class ReplyUsage(
     val cacheHitInputTokens: Long,
     val cacheHitCachedTokens: Long,
     val cacheHitEstimated: Boolean,
+    val cacheAnomalies: List<AgentCacheAnomaly> = emptyList(),
 )
+
+private fun mergeCacheAnomalies(
+    existing: List<AgentCacheAnomaly>,
+    incoming: List<AgentCacheAnomaly>,
+): List<AgentCacheAnomaly> {
+    if (incoming.isEmpty()) return existing
+    val merged = existing.toMutableList()
+    for (item in incoming) {
+        if (item.code.isBlank() && item.summary.isBlank()) continue
+        if (merged.none { it.code == item.code && it.summary == item.summary }) {
+            merged += item
+        }
+    }
+    return merged
+}
 
 internal fun replyUsageFor(usage: AgentUsage?, hasHostedTool: Boolean = false): ReplyUsage? {
     if (usage == null) return null
+    val anomalies = mergeCacheAnomalies(emptyList(), usage.cacheAnomalies)
     if (usage.inputTokens <= 0 && usage.outputTokens <= 0 && usage.thinkingTokens <= 0 &&
         usage.cachedTokens <= 0 && usage.totalTokens <= 0 && usage.estimatedInputTokens <= 0 &&
-        usage.providerWindowTokens <= 0
+        usage.providerWindowTokens <= 0 && anomalies.isEmpty()
     ) return null
     val estimated = hasHostedTool && usage.estimatedInputTokens > 0
     val input = if (estimated) usage.estimatedInputTokens else usage.inputTokens
@@ -317,6 +335,7 @@ internal fun replyUsageFor(usage: AgentUsage?, hasHostedTool: Boolean = false): 
         cacheHitInputTokens = input.toLong(),
         cacheHitCachedTokens = cached.toLong(),
         cacheHitEstimated = estimated,
+        cacheAnomalies = anomalies,
     )
 }
 
@@ -416,8 +435,12 @@ internal fun buildAgentTimeline(
         }
 
         if (!event.partial) {
-            replyUsageFor(event.usage, event.parts.any { it.isHostedToolStatus })?.let {
-                groupUsage = it
+            replyUsageFor(event.usage, event.parts.any { it.isHostedToolStatus })?.let { latest ->
+                val mergedAnomalies = mergeCacheAnomalies(
+                    groupUsage?.cacheAnomalies.orEmpty(),
+                    latest.cacheAnomalies,
+                )
+                groupUsage = latest.copy(cacheAnomalies = mergedAnomalies)
             }
         }
 

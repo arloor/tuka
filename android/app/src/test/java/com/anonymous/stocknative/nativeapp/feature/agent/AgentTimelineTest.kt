@@ -1,5 +1,6 @@
 package com.anonymous.stocknative.nativeapp.feature.agent
 
+import com.anonymous.stocknative.nativeapp.core.agent.AgentCacheAnomaly
 import com.anonymous.stocknative.nativeapp.core.agent.AgentEvent
 import com.anonymous.stocknative.nativeapp.core.agent.AgentPart
 import com.anonymous.stocknative.nativeapp.core.agent.AgentUsage
@@ -538,6 +539,49 @@ class AgentTimelineTest {
 
         assertNull(buildFormattedUsageMetrics(replyUsageFor(AgentUsage(estimatedInputTokens = 5_000))))
         assertNull(buildFormattedUsageMetrics(replyUsageFor(AgentUsage(totalTokens = 500))))
+    }
+
+    @Test
+    fun cacheAnomaliesAggregateAcrossMultiCallAssistantTurn() {
+        val anomaly = AgentCacheAnomaly(
+            code = "system_mutated",
+            summary = "系统提示词发生变化（100B → 120B）",
+        )
+        val events = listOf(
+            AgentEvent(id = "u1", author = "user", parts = listOf(AgentPart(type = "text", text = "查一下"))),
+            AgentEvent(
+                id = "a1",
+                author = "assistant",
+                parts = listOf(
+                    AgentPart(type = "tool_call", callId = "c1", name = "Read"),
+                    AgentPart(type = "tool_result", callId = "c1", name = "Read"),
+                ),
+                usage = AgentUsage(
+                    inputTokens = 6_000,
+                    outputTokens = 80,
+                    cachedTokens = 0,
+                    totalTokens = 6_080,
+                    cacheAnomalies = listOf(anomaly),
+                ),
+            ),
+            AgentEvent(
+                id = "a2",
+                author = "assistant",
+                parts = listOf(AgentPart(type = "text", text = "完成")),
+                usage = AgentUsage(
+                    inputTokens = 6_500,
+                    outputTokens = 100,
+                    cachedTokens = 5_800,
+                    totalTokens = 6_600,
+                ),
+            ),
+        )
+        val items = buildAgentTimeline(events, buildToolExecutionIndex(events), running = false)
+        val reply = items.filterIsInstance<AgentTimelineItem.AssistantMessage>().single()
+        assertEquals(listOf(anomaly), reply.aggregatedUsage?.cacheAnomalies)
+        val metrics = buildFormattedUsageMetrics(reply.aggregatedUsage)
+        assertEquals(listOf(anomaly), metrics?.cacheAnomalies)
+        assertTrue(metrics?.summaryText?.contains("⚠ 缓存异常：系统提示词发生变化") == true)
     }
 
     @Test
