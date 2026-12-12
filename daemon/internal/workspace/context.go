@@ -184,10 +184,10 @@ func (c Context) Prompt() string {
 				fmt.Fprintf(&b, "- %s\n", root)
 			}
 		}
-		b.WriteString("\nRelative file paths and shell working directories resolve against cwd only.\n")
-		b.WriteString("These directories are task context, not a write allowlist. Access is subject to the tool's permissions.\n\n")
+		b.WriteString("Relative file paths and shell working directories resolve against cwd only.\n")
+		b.WriteString("These directories are task context, not a write allowlist.\n")
 	}
-	b.WriteString("Check for more specific AGENTS.md, TUKA.md, or .tuka/TUKA.md in subdirectories before modifying files there. Rules apply only within their listed scope; deeper rules override ancestors, TUKA.md and .tuka/TUKA.md override shared AGENTS.md in the same scope, and the user's current request takes precedence.\n")
+	b.WriteString("Before editing a subdirectory, check for local AGENTS.md / TUKA.md / .tuka/TUKA.md (deeper scope wins; TUKA.md overrides AGENTS.md; user request takes precedence).\n")
 	for _, rule := range c.Instructions {
 		fmt.Fprintf(&b, "\n### Instructions: %s (scope: %s)\n%s\n", rule.Path, rule.Scope, rule.Content)
 	}

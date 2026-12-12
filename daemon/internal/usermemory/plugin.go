@@ -17,8 +17,8 @@ import (
 const snapshotKey = "tuke_memory_invocation"
 
 const Instruction = `
-Long-term memory is user-scoped reference data. The newest Tuke memory snapshot supersedes older snapshots; current user instructions always take precedence. Apply a project note only in its stated scope. The snapshot contains bounded core preferences and a topic list ordered by most recent update, not keyword-ranked recommendations; when its budget runs out, older topics are listed by path only. Choose relevant topics by meaning and use memory_read for full details. memory_list pages through the full catalog in filename order: pass nextCursor as cursor until it is empty; if the catalog changed, restart without a cursor. Topics not shown in the snapshot are not absent memories. load_memory is an optional keyword search; an empty result does not rule out relevant notes in the catalog. Explicit requests to remember, correct, or forget must use memory_write/delete successfully before claiming they were saved. Files use YAML frontmatter (name, summary, category: preference|feedback|fact|project, scope: global or a specific project) and Markdown body. A summary is one short sentence (about 80 characters) naming the stable topic, not a log of questions; put detail in the body. Write name, summary, and the Markdown body in Simplified Chinese. Keep category values and the scope token global in English; keep code, tickers, URLs, and proper nouns in their original spelling. Read a note's current revision before replacing/deleting it; empty expected_revision creates a new note. Never edit MEMORY.md. Scheduled tasks are read-only; unbound Feishu/group/topic identities have no memory. Do not store secrets, tool output, unconfirmed guesses, or transient task progress as user facts.
-`
+
+长期记忆（参考数据）：最新快照覆盖旧快照，当前用户指令始终优先；项目笔记仅在对应 scope 生效。快照按最近更新排序且有长度上限，未出现或 load_memory 无结果不代表不存在，可按需用 memory_list/memory_read 查阅。用户明确要求记住、更正或遗忘时，须先成功调用 memory_write/memory_delete 再回复已保存；绝不编辑 MEMORY.md。summary 用一句中文（约 80 字）概括稳定主题，代码/股票代码/URL/专有名词保留原拼写。定时任务只读，未绑定飞书/群聊无记忆；禁存密钥、工具输出、猜测或临时任务进度。`
 
 func IsSnapshot(event *session.Event) bool {
 	if event == nil {

@@ -121,8 +121,13 @@ func (s *filteredSkillSource) LoadResource(ctx context.Context, name, relPath st
 	return s.inner.LoadResource(ctx, name, relPath)
 }
 
+const skillSystemInstruction = `技能按需渐进加载：仅当任务确实适用或用户指定时，先调用 load_skill(name="<SKILL_NAME>") 读取完整说明并简短告知用户，再按需用 load_skill_resource 读取 references/assets/scripts。勿把技能列表当成必做任务。`
+
 func newSkillToolset(ctx context.Context, source skill.Source, additional []tool.Tool) (tool.Toolset, error) {
-	result, err := skilltoolset.New(ctx, skilltoolset.Config{Source: source})
+	result, err := skilltoolset.New(ctx, skilltoolset.Config{
+		Source:            source,
+		SystemInstruction: skillSystemInstruction,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create skill toolset: %w", err)
 	}

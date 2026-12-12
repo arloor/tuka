@@ -162,7 +162,7 @@ func BeforeTool(ctx agent.Context, candidate tool.Tool, _ map[string]any) (map[s
 	return map[string]any{"error": "Plan 模式只允许只读调研，等待用户审阅后才能执行"}, nil
 }
 
-const workPrompt = `工作产物：默认直接回答或执行，不要主动创建任务清单或方案/完工卡片。问答、信息查询、代码解读、排查单个问题、开放式探索或 1–2 个文件的常规修改一律跳过。仅在明确进入 ≥3 个实质阶段的多步执行（或用户要求）时才用 update_todos；Auto 模式下默认不写 implementation_plan（除非用户明确要求先出方案或设计文档），普通改动直接在聊天正文说明结果，仅大型多模块或经 Plan 批准后的交付才写 walkthrough。`
+const workPrompt = `工作产物：默认直接回答或执行，不主动建卡片/清单。仅在 ≥3 个实质阶段（或用户要求）时用 update_todos；Auto 模式不主动写 implementation_plan，仅大型多模块或 Plan 批准后的交付才写 walkthrough。`
 
 func BeforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, error) {
 	t := current(ctx)
