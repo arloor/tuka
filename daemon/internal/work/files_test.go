@@ -84,7 +84,7 @@ func TestFileBackedReview(t *testing.T) {
 	}
 	stored = get()
 	next, _, err := f.Begin(ctx, stored, "hello")
-	if err != nil || current(next).readOnly || current(next).current.Approved {
+	if err != nil || current(next).keep || current(next).current.Review || current(next).current.Approved {
 		t.Fatal("exit", err)
 	}
 	if _, _, err = f.Begin(ctx, stored, "/approve "+c[0].Ticket); err == nil {

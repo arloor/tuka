@@ -464,15 +464,6 @@ func bootstrap(ctx context.Context, cfg Config) (*App, error) {
 				providerTools = append(providerTools, candidate)
 			}
 		}
-		// Hosted tools bypass BeforeTool. Route them through a fixed local function
-		// for every mode, so Plan can deny them without mutating the prompt prefix.
-		if len(stack.LLM.HostedTools) > 0 {
-			if stack.WebSearchModel == "" {
-				stack.WebSearchModel = provider
-				stack.SearchLLM.HostedTools = stack.LLM.HostedTools
-			}
-			stack.LLM.HostedTools = nil
-		}
 		if stack.WebSearchModel != "" {
 			if searchStack, ok := modelStacks[stack.WebSearchModel]; ok {
 				searchTool, searchErr := webtools.NewModelSearchTool(searchStack.SearchLLM)

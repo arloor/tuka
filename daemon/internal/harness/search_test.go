@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arloor/tuka/daemon/internal/agentapp"
+	tukemodel "github.com/arloor/tuka/daemon/internal/model"
 	"github.com/arloor/tuka/daemon/internal/model/adkbridge"
 	"google.golang.org/adk/v2/agent"
 )
@@ -22,7 +23,7 @@ func TestBootstrapSearchToolsAreProviderIsolated(t *testing.T) {
 		HTTP:      HTTPConfig{InternalAPIKey: strings.Repeat("k", 32)},
 		Models: []ModelConfig{
 			{ID: "borrower", Provider: ProviderGrok, APIKey: "fixture", Model: "grok-4.6", WebSearchModel: "grok"},
-			{ID: "grok", Provider: ProviderGrok, APIKey: "fixture", Model: "grok-4.6"},
+			{ID: "grok", Provider: ProviderGrok, APIKey: "fixture", Model: "grok-4.6", HostedTools: []tukemodel.HostedToolDefinition{{Type: tukemodel.HostedToolWebSearch}}},
 		},
 		Tools: ToolsConfig{CurrentTime: true},
 		NewAgent: func(cfg agentapp.Config) (agent.Agent, error) {
@@ -37,9 +38,10 @@ func TestBootstrapSearchToolsAreProviderIsolated(t *testing.T) {
 	if len(configs) != 2 || len(configs[0].Tools) != 2 || configs[0].Tools[1].Name() != "web_search" || len(configs[1].Tools) != 1 {
 		t.Fatalf("search tool leaked between providers: %+v", configs)
 	}
-	for _, cfg := range configs {
-		if len(cfg.Model.(*adkbridge.Bridge).HostedTools) != 0 {
-			t.Fatal("local search changed main hosted tools")
-		}
+	if len(configs[0].Model.(*adkbridge.Bridge).HostedTools) != 0 {
+		t.Fatal("local search changed borrower hosted tools")
+	}
+	if got := configs[1].Model.(*adkbridge.Bridge).HostedTools; len(got) != 1 || got[0].Type != tukemodel.HostedToolWebSearch {
+		t.Fatalf("expected provider hosted tools preserved on main LLM, got %+v", got)
 	}
 }

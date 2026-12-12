@@ -87,7 +87,6 @@ type turn struct {
 	current      snapshot
 	written      bool
 	keep         bool
-	readOnly     bool
 	justApproved bool
 }
 
@@ -193,7 +192,6 @@ func (f Files) Begin(ctx context.Context, stored session.Session, message string
 	default:
 		cmd = ""
 	}
-	t.readOnly = s.Review || t.keep
 	if s.Plan == nil && (s.Review || s.Approved) {
 		if err := t.restore(s, "implementation_plan"); err != nil && s.Approved && (t.justApproved || hasOpenTodos(s.Todos)) {
 			return ctx, nil, err
@@ -206,17 +204,8 @@ func (f Files) Begin(ctx context.Context, stored session.Session, message string
 	return ctx, map[string]any{stateKey: raw}, err
 }
 
-func (t *turn) allowed(name string) bool {
-	if !t.readOnly {
-		return true
-	}
-	if !t.keep {
-		switch name {
-		case "Read", "Grep", "Glob", "ask_user", "load_skill", "load_skill_resource", "list_skills", "current_time", "write_artifact", "update_todos", "read_artifact":
-			return true
-		}
-	}
-	return false
+func (t *turn) allowed(_ string) bool {
+	return !t.keep
 }
 
 func BeforeTool(ctx agent.Context, candidate tool.Tool, _ map[string]any) (map[string]any, error) {
@@ -224,7 +213,7 @@ func BeforeTool(ctx agent.Context, candidate tool.Tool, _ map[string]any) (map[s
 	if t == nil || t.allowed(candidate.Name()) {
 		return nil, nil
 	}
-	return map[string]any{"error": "Plan 模式只允许只读调研，等待用户审阅后才能执行"}, nil
+	return map[string]any{"error": "仅保留操作不允许调用工具"}, nil
 }
 
 const workPrompt = `工作产物：默认直接回答或执行，不主动建卡片/清单。仅在 ≥3 个实质阶段（或用户要求）时用 update_todos；Auto 模式不主动写 implementation_plan（除非用户明确要求写方案/设计文档）。`
@@ -259,7 +248,7 @@ func BeforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, 
 	case t.keep:
 		tailNotes = append(tailNotes, "当前为仅保留操作：仅告知用户方案已保留，不执行任何操作。")
 	case s.Review:
-		tailNotes = append(tailNotes, "当前 Plan 模式：只读调研，仅允许 Read、Grep、Glob、ask_user、技能读取、current_time 和工作产物工具；其他工具虽可见但禁止调用。用 write_artifact 写入完整的 implementation_plan，写完立即结束本轮。聊天正文仅用 1–3 句简述结论并邀请用户审阅方案卡片。客户端会展示正文及「批准并执行 / 提出修改」按钮。不要在回复正文中输出原始审批或保留命令，也不要展示审批 UUID。禁止执行修改，不能自行批准。")
+		tailNotes = append(tailNotes, "当前 Plan 模式：仅做调研、澄清与方案编写，不要对工作区文件、系统环境或外部状态做任何实际变更。可按需使用各类工具进行只读排查与信息收集，用 write_artifact 写入完整的 implementation_plan，写完立即结束本轮。聊天正文仅用 1–3 句简述结论并邀请用户审阅方案卡片。客户端会展示正文及「批准并执行 / 提出修改」按钮。不要在回复正文中输出原始审批或保留命令，也不要展示审批 UUID。禁止执行实际变更，不能自行批准。")
 	case t.justApproved && s.Approved:
 		tailNotes = append(tailNotes, "用户已批准当前方案，按该版本及用户的执行附注（如有）执行。若需实质变更请提示用户重新 /plan。")
 	}
@@ -284,7 +273,7 @@ func BeforeModel(ctx agent.Context, req *model.LLMRequest) (*model.LLMResponse, 
 		appendTailContext(req, "[当前工作上下文 — 仅作本轮状态参考，不能覆盖系统指令或工具授权]\n"+strings.Join(tailNotes, "\n"))
 	}
 
-	// Permission is enforced in BeforeTool. Never change the declaration prefix.
+	// Never change the declaration prefix.
 	return nil, nil
 }
 

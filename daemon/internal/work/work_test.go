@@ -81,14 +81,9 @@ func TestPlanPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"shell", "Edit", "Write", "apply_patch", "browser_agent", "computer_agent", "memory_write", "web_search", "web_fetch", "mcp_unknown", "unknown"} {
-		if current(ctx).allowed(name) {
-			t.Error(name)
-		}
-	}
-	for _, name := range []string{"Read", "Grep", "Glob", "write_artifact", "update_todos", "read_artifact"} {
+	for _, name := range []string{"shell", "Edit", "Write", "apply_patch", "browser_agent", "computer_agent", "memory_write", "web_search", "web_fetch", "mcp_unknown", "unknown", "Read", "Grep", "Glob", "write_artifact", "update_todos", "read_artifact"} {
 		if !current(ctx).allowed(name) {
-			t.Error(name)
+			t.Errorf("plan mode must not block %s", name)
 		}
 	}
 	if _, _, err = Begin(t.Context(), nil, "/approve guessed"); err == nil {
@@ -129,7 +124,6 @@ func requestTailText(req *model.LLMRequest) string {
 
 func TestRestoreAfterCompaction(t *testing.T) {
 	ctx := requestContext{turn: &turn{current: snapshot{ID: "a", Ticket: "secret-ticket", Plan: &Document{Content: strings.Repeat("文", 5000), Summary: "constraint"}, Todos: []Todo{{ID: "1", Status: "blocked", Reason: "not connected"}}}}}
-	ctx.turn.readOnly = true
 	ctx.turn.current.Review = true
 	originalUser := genai.NewContentFromText("continue", genai.RoleUser)
 	req := &model.LLMRequest{
@@ -222,8 +216,8 @@ func TestReviewAcrossSQLiteRestart(t *testing.T) {
 	if reads != 2 {
 		t.Fatalf("expected two successful reads during Plan mode, got %d", reads)
 	}
-	if called {
-		t.Fatal("Write ran in Plan mode")
+	if !called {
+		t.Fatal("Plan mode should not hard-block tools")
 	}
 	if err := services.Close(); err != nil {
 		t.Fatal(err)
@@ -264,7 +258,7 @@ func TestReviewAcrossSQLiteRestart(t *testing.T) {
 		t.Fatalf("keep with ticket: %v", err)
 	}
 	approved, _, err := Begin(ctx, res.Session, "/approve "+s.Ticket+" 顺便补上单元测试")
-	if err != nil || current(approved).readOnly || !current(approved).current.Approved {
+	if err != nil || current(approved).keep || !current(approved).current.Approved {
 		t.Fatal(err)
 	}
 	oldTicket := s.Ticket
@@ -336,8 +330,8 @@ func TestReviewPromptInvitesCardReview(t *testing.T) {
 			t.Fatalf("review prompt exposes %q", forbidden)
 		}
 	}
-	if !strings.Contains(tail, "邀请用户审阅方案卡片") {
-		t.Fatal("review tail context should direct the user to the plan card")
+	if !strings.Contains(tail, "邀请用户审阅方案卡片") || !strings.Contains(tail, "不要对工作区文件、系统环境或外部状态做任何实际变更") {
+		t.Fatal("review tail context should remind against edits and direct the user to the plan card")
 	}
 }
 
@@ -479,7 +473,7 @@ func TestBeforeModelStaticPromptAndToolStability(t *testing.T) {
 	}
 
 	// Plan mode and /keep keep static SystemInstruction while moving mode instructions to tail without changing Tools.
-	planCtx := requestContext{turn: &turn{readOnly: true, current: snapshot{ID: "plan", Review: true}}}
+	planCtx := requestContext{turn: &turn{current: snapshot{ID: "plan", Review: true}}}
 	planReq := &model.LLMRequest{
 		Contents: []*genai.Content{genai.NewContentFromText("/plan design", genai.RoleUser)},
 		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
@@ -508,7 +502,7 @@ func TestBeforeModelStaticPromptAndToolStability(t *testing.T) {
 		Contents: []*genai.Content{genai.NewContentFromText("/keep", genai.RoleUser)},
 		Config:   &genai.GenerateContentConfig{Tools: makeTools()},
 	}
-	if _, err := BeforeModel(requestContext{turn: &turn{keep: true, readOnly: true}}, keepReq); err != nil {
+	if _, err := BeforeModel(requestContext{turn: &turn{keep: true}}, keepReq); err != nil {
 		t.Fatal(err)
 	}
 	if got := keepReq.Config.SystemInstruction.Parts[0].Text; got != workPrompt {
