@@ -5,6 +5,7 @@ pub mod clipboard_image;
 pub mod image_cache;
 pub mod image_viewer;
 pub mod markdown_view;
+pub mod mermaid;
 pub mod memory_view;
 pub mod model_icons;
 pub mod preferences;

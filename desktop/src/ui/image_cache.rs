@@ -46,6 +46,9 @@ use tokio::sync::Semaphore;
 /// crisp at 2x Retina scale for `max_h(180..=400)` inline previews.
 pub const INLINE_THUMBNAIL_MAX_EDGE: u32 = 960;
 
+/// Maximum pixel dimension for inline Mermaid SVGs at the normal thumbnail tier.
+pub const MERMAID_INLINE_MAX_EDGE: u32 = 1600;
+
 /// Adaptive downscale tier once active thumbnails in a single session exceed the soft budget.
 const ADAPTIVE_MEDIUM_MAX_EDGE: u32 = 480;
 
@@ -179,6 +182,9 @@ fn global_dimension_cache() -> &'static ImageDimensionCache {
 fn canonicalize_dimension_key(resource: &Resource) -> Resource {
     if let Resource::Uri(uri) = resource {
         let raw = uri.as_ref();
+        if crate::ui::mermaid::is_mermaid_uri(raw) {
+            return resource.clone();
+        }
         if let Some(proxy_url) = parse_loopback_image_proxy(raw)
             && let Some((_, target)) = proxy_url.query_pairs().find(|(key, _)| key == "url")
             && reqwest::Url::parse(&target).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
@@ -1025,7 +1031,15 @@ fn spawn_cache_entry(
     if let Some(view) = initial_view {
         views.insert(view);
     }
-    let estimated_bytes = estimated_thumbnail_bytes(max_edge);
+    let reservation_edge = if matches!(
+        &resource,
+        Resource::Uri(uri) if crate::ui::mermaid::is_mermaid_uri(uri.as_ref())
+    ) {
+        mermaid_max_edge(max_edge)
+    } else {
+        max_edge
+    };
+    let estimated_bytes = estimated_thumbnail_bytes(reservation_edge);
     let state = Rc::new(RefCell::new(EntryState::Loading {
         views,
         waiters: Vec::new(),
@@ -1085,6 +1099,16 @@ fn spawn_cache_entry(
     }
 }
 
+fn mermaid_max_edge(max_edge: Option<u32>) -> Option<u32> {
+    max_edge.map(|limit| {
+        if limit < INLINE_THUMBNAIL_MAX_EDGE {
+            limit
+        } else {
+            MERMAID_INLINE_MAX_EDGE
+        }
+    })
+}
+
 async fn load_and_decode_resource(
     resource: Resource,
     http_client: Arc<dyn HttpClient>,
@@ -1103,6 +1127,16 @@ async fn load_and_decode_resource(
             decode_bytes_to_render_image(&bytes, &svg_renderer, max_edge)
         }
         Resource::Uri(uri) => {
+            if crate::ui::mermaid::is_mermaid_uri(uri.as_ref()) {
+                let _permit = local_load_semaphore()
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|err| anyhow::anyhow!("image decode semaphore closed: {err}"))?;
+                let svg = crate::ui::mermaid::render_registered_svg(uri.as_ref())
+                    .map_err(anyhow::Error::msg)?;
+                return decode_svg_with_limit(&svg, &svg_renderer, mermaid_max_edge(max_edge));
+            }
             if !uses_remote_fetch_semaphore(uri.as_ref()) {
                 // Local daemon loopback reads are fast and backed by local disk; skip RawBytesCache
                 // to avoid duplicating ~20–24 MiB of raw PNG bytes in RAM while bounding read +
@@ -1418,6 +1452,48 @@ mod tests {
             .write_to(&mut out, ImageFormat::Png)
             .expect("encode test png");
         out.into_inner()
+    }
+
+    #[tokio::test]
+    async fn mermaid_uri_decodes_offline_at_inline_adaptive_and_lightbox_sizes() {
+        let source = format!(
+            "flowchart LR\n {}",
+            (0..16).map(|i| format!("Node{i}[Long label {i}]")).collect::<Vec<_>>().join(" --> "),
+        );
+        let diagram = crate::ui::mermaid::register_mermaid_diagram(
+            &source,
+            &gpui_component::Theme::default(),
+        );
+        assert_eq!(canonicalize_dimension_key(&diagram.resource), diagram.resource);
+
+        let cache = RawBytesCache::new(RAW_URI_BYTES_BUDGET);
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let client = Arc::new(gpui::http_client::BlockedHttpClient::new());
+        for (limit, expected_edge) in [
+            (Some(INLINE_THUMBNAIL_MAX_EDGE), Some(MERMAID_INLINE_MAX_EDGE)),
+            (Some(ADAPTIVE_MEDIUM_MAX_EDGE), Some(ADAPTIVE_MEDIUM_MAX_EDGE)),
+            (None, None),
+        ] {
+            let decoded = load_and_decode_resource(
+                diagram.resource.clone(),
+                client.clone(),
+                renderer.clone(),
+                cache.clone(),
+                limit,
+            )
+            .await
+            .expect("decode virtual Mermaid URI");
+            let natural_edge = decoded.natural_dims.0.max(decoded.natural_dims.1);
+            let actual_edge = render_image_max_edge(&decoded.image);
+            if let Some(expected_edge) = expected_edge {
+                assert_eq!(actual_edge, expected_edge);
+                assert!(!decoded.is_full_res);
+            } else {
+                assert!(actual_edge.abs_diff(natural_edge * 2) <= 2);
+                assert!(decoded.is_full_res);
+            }
+        }
+        assert_eq!(cache.total_bytes(), 0);
     }
 
     #[test]

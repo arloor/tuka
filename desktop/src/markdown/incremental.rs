@@ -291,6 +291,20 @@ impl IncrementalMarkdownDoc {
         &self.tail
     }
 
+    /// Whether the uncommitted streaming tail still has an open code fence.
+    pub fn has_open_fence(&self) -> bool {
+        let mut fence = None;
+        for line in self.raw_full[self.committed_offset..].lines() {
+            let trimmed = line.trim_start();
+            match fence {
+                Some((ch, len)) if is_closing_fence(trimmed, ch, len) => fence = None,
+                None => fence = parse_opening_fence(trimmed),
+                _ => {}
+            }
+        }
+        fence.is_some()
+    }
+
     pub fn all_blocks(&self) -> impl Iterator<Item = &MdBlock> {
         self.committed.iter().chain(self.tail.iter())
     }
@@ -786,6 +800,26 @@ fn heading_level_u8(level: HeadingLevel) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracks_open_fence_until_matching_close_or_finalize() {
+        let mut doc = IncrementalMarkdownDoc::new();
+        doc.push_delta("Intro\n\n");
+        assert!(!doc.has_open_fence());
+        doc.push_delta("  ````MeRmAiD\nflowchart TB\nA --> B\n\n");
+        assert!(doc.has_open_fence());
+        doc.push_delta("~~~\n```\n```` trailing text\n");
+        assert!(doc.has_open_fence());
+        doc.push_delta("````");
+        assert!(!doc.has_open_fence());
+
+        let mut doc = IncrementalMarkdownDoc::new();
+        doc.push_delta("~~~mermaid\nflowchart TB\nA --> B");
+        assert!(doc.has_open_fence());
+        doc.finalize();
+        assert!(!doc.has_open_fence());
+        assert!(matches!(doc.committed_blocks(), [MdBlock::CodeBlock { .. }]));
+    }
 
     #[test]
     fn nested_lists_keep_numbering_and_item_content_across_streaming() {

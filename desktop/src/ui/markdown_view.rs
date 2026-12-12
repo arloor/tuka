@@ -5,18 +5,20 @@ use crate::markdown::incremental::{
 use crate::ui::a11y::{a11y_label_with, a11y_status, is_activation_key, named_id};
 use crate::ui::app_shell::{copy_button, copy_button_lazy};
 use crate::ui::image_cache::{fit_inline_box, lookup_image_dimensions};
-use crate::ui::image_viewer::{
-    ImagePreviewItem, OnPreviewImage, resolve_markdown_image_source,
-};
+use crate::ui::image_viewer::{ImagePreviewItem, OnPreviewImage, resolve_markdown_image_source};
+use crate::ui::mermaid;
 use crate::ui::selectable_text::{SelectableRichText, selectable_text};
 use crate::ui::theme::typography;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, FontStyle, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    MouseButton, Orientation, ParentElement as _, RenderOnce, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StrikethroughStyle, Styled, UnderlineStyle, Window, div, px,
+    MouseButton, Orientation, ParentElement as _, Pixels, RenderOnce, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, StrikethroughStyle, Styled, UnderlineStyle,
+    Window, div, px,
 };
 use gpui::{StyledImage as _, img};
 use gpui_base::GlobalState;
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Icon, Sizable as _, StyledExt, h_flex, v_flex};
 use gpui_kit_assets::IconName;
@@ -327,10 +329,13 @@ fn render_markdown_doc_styled(
             api,
             compact,
             on_preview_image,
+            false,
             cx,
         ));
     }
-    for (idx, block) in doc.tail_blocks().iter().enumerate() {
+    let tail = doc.tail_blocks();
+    let open_fence = doc.has_open_fence();
+    for (idx, block) in tail.iter().enumerate() {
         let block_id = SharedString::from(format!("{turn_key}:t:{idx}"));
         container = container.child(render_block(
             block_id,
@@ -339,6 +344,7 @@ fn render_markdown_doc_styled(
             api,
             compact,
             on_preview_image,
+            open_fence && idx + 1 == tail.len(),
             cx,
         ));
     }
@@ -381,10 +387,10 @@ fn render_block(
     api: &ApiClient,
     compact: bool,
     on_preview_image: Option<&OnPreviewImage>,
+    open_fence: bool,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let is_dark = theme.mode.is_dark();
     let body_size = if compact {
         typography::COMPACT_BODY
     } else {
@@ -482,6 +488,7 @@ fn render_block(
                     api,
                     compact,
                     on_preview_image,
+                    open_fence && index + 1 == blocks.len(),
                     cx,
                 )
             }))
@@ -491,129 +498,16 @@ fn render_block(
             code,
             line_count,
             tokens,
-        } => {
-            let lang_lower = language.trim().to_ascii_lowercase();
-            let lang_label = if lang_lower.is_empty() {
-                "code".to_string()
-            } else {
-                language.clone()
-            };
-            let is_diff = matches!(lang_lower.as_str(), "diff" | "patch");
-            let is_shell = matches!(
-                lang_lower.as_str(),
-                "sh" | "bash" | "zsh" | "shell" | "console"
-            );
-            let icon_name = if is_diff {
-                IconName::FileDiff
-            } else if is_shell {
-                IconName::Terminal
-            } else {
-                IconName::Code
-            };
-            let copy_id = SharedString::from(format!("{id}:copy"));
-            let body_id = SharedString::from(format!("{id}:body"));
-
-            let code_body = if is_diff {
-                render_unified_diff_view(body_id, code.as_ref(), None, cx)
-            } else {
-                let code_sel_id = format!("{body_id}:sel");
-                let highlights = tokens.iter().map(|(range, kind)| {
-                    let color = match kind {
-                        CodeTokenKind::Comment => theme.muted_foreground,
-                        CodeTokenKind::String => theme.success,
-                        CodeTokenKind::Keyword => theme.link,
-                        CodeTokenKind::Number => theme.warning,
-                    };
-                    (
-                        range.clone(),
-                        HighlightStyle {
-                            color: Some(color),
-                            ..Default::default()
-                        },
-                    )
-                });
-                HorizontalViewport {
-                    id: body_id.clone(),
-                    content: div()
-                        .id(named_id(body_id))
-                        .role(Role::Label)
-                        .aria_label(code.clone())
-                        .px_3p5()
-                        .py_2p5()
-                        .text_size(typography::CODE)
-                        .line_height(typography::CODE_LINE_HEIGHT)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.foreground)
-                        .whitespace_nowrap()
-                        .child(
-                            SelectableRichText::new(named_id(code_sel_id), code.clone())
-                                .with_highlights(highlights),
-                        )
-                        .into_any_element(),
-                }
-                .into_any_element()
-            };
-
-            let code_header_text = if *line_count > 1 {
-                format!("{lang_label} · {line_count} 行")
-            } else {
-                lang_label.clone()
-            };
-            let card_border = crate::ui::theme::subtle_card_border(is_dark);
-
-            v_flex()
-                .id(named_id(id.clone()))
-                .role(Role::Code)
-                .aria_label(format!("{lang_label} 代码块"))
-                .w_full()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(card_border)
-                .bg(theme.muted.opacity(0.75))
-                .overflow_hidden()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .px_3()
-                        .py_1p5()
-                        .bg(theme.sidebar)
-                        .border_b_1()
-                        .border_color(card_border)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    Icon::new(icon_name)
-                                        .xsmall()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(
-                                    a11y_label_with(
-                                        named_id(format!("{id}:lang")),
-                                        format!("代码语言：{lang_label}"),
-                                        code_header_text,
-                                    )
-                                    .text_xs()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground),
-                                ),
-                        )
-                        .child(
-                            copy_button(
-                                copy_id,
-                                code.clone(),
-                                &format!("复制 {lang_label} 代码"),
-                                Some("复制"),
-                                cx,
-                            )
-                            .accessibility_id(format!("tuka.md.{id}.copy")),
-                        ),
-                )
-                .child(code_body)
-                .into_any_element()
+        } => CodeBlockCard {
+            id,
+            language: language.clone(),
+            code: code.clone(),
+            line_count: *line_count,
+            tokens: tokens.clone(),
+            open_fence,
+            on_preview_image: on_preview_image.cloned(),
         }
+        .into_any_element(),
         MdBlock::List { start, items } => {
             let item_count = items.len();
             let mut list = v_flex()
@@ -661,6 +555,7 @@ fn render_block(
                                     api,
                                     compact,
                                     on_preview_image,
+                                    open_fence && i + 1 == items.len() && index + 1 == item.len(),
                                     cx,
                                 )
                             }),
@@ -1088,6 +983,260 @@ fn render_native_table(
 }
 
 #[derive(IntoElement)]
+struct CodeBlockCard {
+    id: SharedString,
+    language: String,
+    code: SharedString,
+    line_count: usize,
+    tokens: Arc<[(Range<usize>, CodeTokenKind)]>,
+    open_fence: bool,
+    on_preview_image: Option<OnPreviewImage>,
+}
+
+impl RenderOnce for CodeBlockCard {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            language,
+            code,
+            line_count,
+            tokens,
+            ..
+        } = self;
+        let lang_lower = language.trim().to_ascii_lowercase();
+        let lang_label = if lang_lower == "mermaid" {
+            "mermaid".to_owned()
+        } else if lang_lower.is_empty() {
+            "code".to_string()
+        } else {
+            language.clone()
+        };
+        let is_mermaid = lang_lower == "mermaid";
+        let streaming = is_mermaid && self.open_fence;
+        let mode = (is_mermaid && !streaming).then(|| {
+            window.use_keyed_state(named_id(format!("{id}:mermaid-mode")), cx, |_, _| false)
+        });
+        let theme = cx.theme();
+        let is_dark = theme.mode.is_dark();
+        let diagram =
+            (is_mermaid && !streaming).then(|| mermaid::register_mermaid_diagram(&code, theme));
+        let compile_error = diagram
+            .as_ref()
+            .and_then(|diagram| mermaid::lookup_compile_error(diagram.uri.as_ref()));
+        let show_source = mode.as_ref().is_some_and(|mode| *mode.read(cx));
+        let show_diagram = diagram.is_some() && !show_source && compile_error.is_none();
+        let preview_item = diagram.filter(|_| show_diagram).map(|preview| ImagePreviewItem {
+            key: format!("{id}:mermaid"),
+            source: gpui::ImageSource::Resource(preview.resource),
+            title: "Mermaid 图表".into(),
+            open_target: None,
+        });
+        let mut actions = h_flex().items_center().gap_1();
+        if let Some(mode) = mode.filter(|_| compile_error.is_none()) {
+            actions = actions.child(
+                div()
+                    .id(named_id(format!("{id}:mermaid-toggle-wrap")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        GlobalState::suppress_text_selection(cx);
+                    })
+                    .child(
+                        Button::new(named_id(format!("{id}:mermaid-toggle")))
+                            .xsmall()
+                            .ghost()
+                            .label(if show_source { "图表" } else { "源码" })
+                            .on_click(move |_, _, cx| {
+                                mode.update(cx, |show_source, cx| {
+                                    *show_source = !*show_source;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            );
+        }
+        if let (Some(item), Some(cb)) = (preview_item.as_ref(), self.on_preview_image.as_ref()) {
+            let cb_down = cb.clone();
+            let source_down = item.source.clone();
+            let cb_click = cb.clone();
+            let key_click = item.key.clone();
+            let item_click = item.clone();
+            actions = actions.child(
+                div()
+                    .id(named_id(format!("{id}:mermaid-zoom-wrap")))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        GlobalState::suppress_text_selection(cx);
+                        cb_down.prewarm(source_down.clone(), cx);
+                    })
+                    .child(
+                        Button::new(named_id(format!("{id}:mermaid-zoom")))
+                            .xsmall()
+                            .ghost()
+                            .label("放大")
+                            .tooltip("查看大图")
+                            .accessibility_label("放大查看 Mermaid 图表")
+                            .on_click(move |_, _, cx| {
+                                cb_click.open(key_click.clone(), item_click.clone(), cx);
+                            }),
+                    ),
+            );
+        }
+        let is_diff = matches!(lang_lower.as_str(), "diff" | "patch");
+        let is_shell = matches!(
+            lang_lower.as_str(),
+            "sh" | "bash" | "zsh" | "shell" | "console"
+        );
+        let icon_name = if is_mermaid {
+            IconName::Network
+        } else if is_diff {
+            IconName::FileDiff
+        } else if is_shell {
+            IconName::Terminal
+        } else {
+            IconName::Code
+        };
+        let copy_id = SharedString::from(format!("{id}:copy"));
+        let body_id = SharedString::from(format!("{id}:body"));
+
+        let code_body = if let Some(item) = preview_item {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .p_3()
+                .bg(theme.background)
+                .child(render_image_frame(
+                    item,
+                    "Mermaid 图表".into(),
+                    "Mermaid 图表加载失败".into(),
+                    px(560.),
+                    false,
+                    self.on_preview_image.as_ref(),
+                    cx,
+                ))
+                .into_any_element()
+        } else if is_diff {
+            render_unified_diff_view(body_id, code.as_ref(), None, cx)
+        } else {
+            let code_sel_id = format!("{body_id}:sel");
+            let highlights = tokens.iter().map(|(range, kind)| {
+                let color = match kind {
+                    CodeTokenKind::Comment => theme.muted_foreground,
+                    CodeTokenKind::String => theme.success,
+                    CodeTokenKind::Keyword => theme.link,
+                    CodeTokenKind::Number => theme.warning,
+                };
+                (
+                    range.clone(),
+                    HighlightStyle {
+                        color: Some(color),
+                        ..Default::default()
+                    },
+                )
+            });
+            HorizontalViewport {
+                id: body_id.clone(),
+                content: div()
+                    .id(named_id(body_id))
+                    .role(Role::Label)
+                    .aria_label(code.clone())
+                    .px_3p5()
+                    .py_2p5()
+                    .text_size(typography::CODE)
+                    .line_height(typography::CODE_LINE_HEIGHT)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.foreground)
+                    .whitespace_nowrap()
+                    .child(
+                        SelectableRichText::new(named_id(code_sel_id), code.clone())
+                            .with_highlights(highlights),
+                    )
+                    .into_any_element(),
+            }
+            .into_any_element()
+        };
+
+        let code_header_text = if line_count > 1 {
+            format!("{lang_label} · {line_count} 行")
+        } else {
+            lang_label.clone()
+        };
+        let card_border = crate::ui::theme::subtle_card_border(is_dark);
+
+        v_flex()
+            .id(named_id(id.clone()))
+            .role(Role::Code)
+            .aria_label(format!("{lang_label} 代码块"))
+            .w_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(card_border)
+            .bg(theme.muted.opacity(0.75))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .px_3()
+                    .py_1p5()
+                    .bg(theme.sidebar)
+                    .border_b_1()
+                    .border_color(card_border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Icon::new(icon_name)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                a11y_label_with(
+                                    named_id(format!("{id}:lang")),
+                                    format!("代码语言：{lang_label}"),
+                                    code_header_text,
+                                )
+                                .text_xs()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground),
+                            )
+                            .when(streaming, |header| {
+                                header.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("生成中…"),
+                                )
+                            }),
+                    )
+                    .child(
+                        actions.child(
+                            copy_button(
+                                copy_id,
+                                code.clone(),
+                                &format!("复制 {lang_label} 代码"),
+                                Some("复制"),
+                                cx,
+                            )
+                            .accessibility_id(format!("tuka.md.{id}.copy")),
+                        ),
+                    ),
+            )
+            .children(compile_error.map(|error| {
+                div()
+                    .id(named_id(format!("{id}:mermaid-error")))
+                    .role(Role::Status)
+                    .px_3()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .bg(theme.warning.opacity(0.08))
+                    .child(format!("Mermaid 图表渲染失败，已显示源码 · {error}"))
+            }))
+            .child(code_body)
+    }
+}
+
+#[derive(IntoElement)]
 struct HorizontalViewport {
     id: SharedString,
     content: AnyElement,
@@ -1366,100 +1515,30 @@ fn render_inline_image(
     on_preview_image: Option<&OnPreviewImage>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let ring = theme.ring;
     let shown = if alt.is_empty() { url } else { alt }.to_string();
     let resolved = resolve_markdown_image_source(url, workspace_root, api);
     let fallback = format!("图片加载失败：{shown}");
     let img_key = format!("{block_id}:img:{idx}");
 
     match resolved {
-        Some((source, open_target)) => {
-            let known_dims = lookup_image_dimensions(&source);
-            let skeleton_bg = theme.muted.opacity(0.35);
-            let mut frame = div()
-                .id(named_id(img_key.clone()))
-                .role(Role::Image)
-                .aria_label(format!("{shown}，点击查看大图"))
-                .max_w_full()
-                .rounded_md()
-                .overflow_hidden()
-                .border_1()
-                .border_color(theme.border.opacity(0.55));
-
-            let preview_el = if let Some(dims) = known_dims {
-                let target = fit_inline_box(dims, px(960.), px(400.));
-                frame = frame.w(target.width).max_h(px(400.));
-                frame.style().aspect_ratio =
-                    Some(f32::from(target.width) / f32::from(target.height).max(1.0));
-                img(source.clone())
-                    .id(named_id(format!("{img_key}:img")))
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Contain)
-                    .with_loading(move || div().size_full().bg(skeleton_bg).into_any_element())
-                    .with_fallback(move || div().child(fallback.clone()).into_any_element())
-                    .into_any_element()
-            } else {
-                img(source.clone())
-                    .id(named_id(format!("{img_key}:img")))
-                    .max_w_full()
-                    .max_h(px(400.))
-                    .with_loading(move || {
-                        div()
-                            .w(px(360.))
-                            .h(px(200.))
-                            .max_w_full()
-                            .bg(skeleton_bg)
-                            .into_any_element()
-                    })
-                    .with_fallback(move || div().child(fallback.clone()).into_any_element())
-                    .into_any_element()
-            };
-
-            if let Some(cb) = on_preview_image {
-                let item = ImagePreviewItem {
-                    key: img_key.clone(),
-                    source,
-                    title: if alt.trim().is_empty() {
-                        url.rsplit('/').next().unwrap_or(url).to_string()
-                    } else {
-                        alt.to_string()
-                    },
-                    open_target,
-                };
-                let cb_down = cb.clone();
-                let source_down = item.source.clone();
-                let cb_click = cb.clone();
-                let key_click = img_key.clone();
-                let item_click = item.clone();
-                let cb_key = cb.clone();
-                let key_key = img_key;
-                let item_key = item;
-                let hover_border = theme.primary.opacity(0.65);
-
-                frame = frame
-                    .focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .focus_visible(move |s| s.border_color(ring))
-                    .hover(move |s| s.border_color(hover_border))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        GlobalState::suppress_text_selection(cx);
-                        cb_down.prewarm(source_down.clone(), cx);
-                    })
-                    .on_click(move |_, _, cx| {
-                        cb_click.open(key_click.clone(), item_click.clone(), cx);
-                    })
-                    .on_key_down(move |event, _, cx| {
-                        if is_activation_key(event) {
-                            cx.stop_propagation();
-                            cb_key.open(key_key.clone(), item_key.clone(), cx);
-                        }
-                    });
-            }
-
-            frame.child(preview_el).into_any_element()
-        }
+        Some((source, open_target)) => render_image_frame(
+            ImagePreviewItem {
+                key: img_key,
+                source,
+                title: if alt.trim().is_empty() {
+                    url.rsplit('/').next().unwrap_or(url).to_string()
+                } else {
+                    alt.to_string()
+                },
+                open_target,
+            },
+            shown,
+            fallback,
+            px(400.),
+            true,
+            on_preview_image,
+            cx,
+        ),
         None => div()
             .id(named_id(img_key))
             .role(Role::Image)
@@ -1470,6 +1549,104 @@ fn render_inline_image(
             .child(fallback)
             .into_any_element(),
     }
+}
+
+fn render_image_frame(
+    item: ImagePreviewItem,
+    shown: String,
+    fallback: String,
+    max_height: Pixels,
+    show_border: bool,
+    on_preview_image: Option<&OnPreviewImage>,
+    cx: &App,
+) -> AnyElement {
+    let img_key = &item.key;
+    let source = &item.source;
+    let theme = cx.theme();
+    let ring = theme.ring;
+    let known_dims = lookup_image_dimensions(source);
+    let skeleton_bg = theme.muted.opacity(0.35);
+    let mut frame = div()
+        .id(named_id(img_key.clone()))
+        .role(Role::Image)
+        .aria_label(if on_preview_image.is_some() {
+            format!("{shown}，点击查看大图")
+        } else {
+            shown
+        })
+        .max_w_full()
+        .rounded_md()
+        .overflow_hidden()
+        .border_1()
+        .border_color(if show_border {
+            theme.border.opacity(0.55)
+        } else {
+            theme.transparent
+        });
+
+    let preview_el = if let Some(dims) = known_dims {
+        let target = fit_inline_box(dims, px(960.), max_height);
+        frame = frame.w(target.width).max_h(max_height);
+        frame.style().aspect_ratio =
+            Some(f32::from(target.width) / f32::from(target.height).max(1.0));
+        img(source.clone())
+            .id(named_id(format!("{img_key}:img")))
+            .size_full()
+            .object_fit(gpui::ObjectFit::Contain)
+            .with_loading(move || div().size_full().bg(skeleton_bg).into_any_element())
+            .with_fallback(move || div().child(fallback.clone()).into_any_element())
+            .into_any_element()
+    } else {
+        img(source.clone())
+            .id(named_id(format!("{img_key}:img")))
+            .max_w_full()
+            .max_h(max_height)
+            .object_fit(gpui::ObjectFit::Contain)
+            .with_loading(move || {
+                div()
+                    .w(px(360.))
+                    .h(px(200.))
+                    .max_w_full()
+                    .bg(skeleton_bg)
+                    .into_any_element()
+            })
+            .with_fallback(move || div().child(fallback.clone()).into_any_element())
+            .into_any_element()
+    };
+
+    if let Some(cb) = on_preview_image {
+        let cb_down = cb.clone();
+        let source_down = item.source.clone();
+        let cb_click = cb.clone();
+        let key_click = img_key.clone();
+        let item_click = item.clone();
+        let cb_key = cb.clone();
+        let key_key = img_key.clone();
+        let item_key = item;
+        let hover_border = theme.primary.opacity(0.65);
+
+        frame = frame
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .focus_visible(move |s| s.border_color(ring))
+            .hover(move |s| s.border_color(hover_border))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                GlobalState::suppress_text_selection(cx);
+                cb_down.prewarm(source_down.clone(), cx);
+            })
+            .on_click(move |_, _, cx| {
+                cb_click.open(key_click.clone(), item_click.clone(), cx);
+            })
+            .on_key_down(move |event, _, cx| {
+                if is_activation_key(event) {
+                    cx.stop_propagation();
+                    cb_key.open(key_key.clone(), item_key.clone(), cx);
+                }
+            });
+    }
+
+    frame.child(preview_el).into_any_element()
 }
 
 fn render_inline_spans(

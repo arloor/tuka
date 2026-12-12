@@ -8781,6 +8781,7 @@ impl TukaApp {
         &self,
         artifacts: &WorkArtifacts<'_>,
         on_work_action: &OnWorkAction,
+        on_preview_image: &OnPreviewImage,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let border_color = cx.theme().border;
@@ -8915,7 +8916,7 @@ impl TukaApp {
                 InspectorTab::Artifacts => (
                     "artifacts",
                     "会话产物",
-                    self.render_artifacts_tab(artifacts, on_work_action, cx),
+                    self.render_artifacts_tab(artifacts, on_work_action, on_preview_image, cx),
                 ),
             };
 
@@ -12677,7 +12678,12 @@ impl TukaApp {
             .map(|doc| {
                 (
                     doc.key.clone(),
-                    self.render_inline_work_document(doc, &callbacks.on_work_action, cx),
+                    self.render_inline_work_document(
+                        doc,
+                        &callbacks.on_work_action,
+                        &callbacks.on_preview_image,
+                        cx,
+                    ),
                 )
             })
             .collect();
@@ -13511,6 +13517,7 @@ impl TukaApp {
                 workspace_row = workspace_row.child(self.render_workspace_inspector(
                     &artifacts,
                     &callbacks.on_work_action,
+                    &callbacks.on_preview_image,
                     cx,
                 ));
             }

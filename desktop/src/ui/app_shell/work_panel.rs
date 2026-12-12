@@ -250,6 +250,7 @@ impl TukaApp {
         &self,
         doc: &WorkDocument<'_>,
         on_action: &OnWorkAction,
+        on_preview_image: &OnPreviewImage,
         cx: &App,
     ) -> gpui::AnyElement {
         let expanded = self.work.expanded.get(&doc.key).copied().unwrap_or(
@@ -323,7 +324,7 @@ impl TukaApp {
                     ),
             )
             .when(expanded, |card| {
-                card.child(self.render_work_markdown(scope, doc, cx))
+                card.child(self.render_work_markdown(scope, doc, on_preview_image, cx))
             })
             .when(doc.status == ArtifactStatus::Pending, |card| {
                 card.child(self.work_review_actions(scope, &doc.key, on_action, cx))
@@ -335,6 +336,7 @@ impl TukaApp {
         &self,
         artifacts: &WorkArtifacts<'_>,
         on_action: &OnWorkAction,
+        on_preview_image: &OnPreviewImage,
         cx: &App,
     ) -> gpui::AnyElement {
         if artifacts.documents.is_empty() && artifacts.todos.is_none() {
@@ -489,7 +491,9 @@ impl TukaApp {
                 .min_w_0()
                 .px_3()
                 .py_3()
-                .children(doc.map(|doc| self.render_work_markdown(scope, doc, cx)))
+                .children(
+                    doc.map(|doc| self.render_work_markdown(scope, doc, on_preview_image, cx)),
+                )
                 .children(
                     artifacts
                         .todos
@@ -588,6 +592,7 @@ impl TukaApp {
         &self,
         scope: &str,
         doc: &WorkDocument<'_>,
+        on_preview_image: &OnPreviewImage,
         cx: &App,
     ) -> gpui::AnyElement {
         let mut docs = self.work.markdown.borrow_mut();
@@ -602,14 +607,16 @@ impl TukaApp {
             .workspace_roots
             .first()
             .unwrap_or(&self.settings.workspace_dir);
-        render_markdown_doc(
-            &format!("{scope}:{}", doc.key),
-            parsed,
-            root,
-            &self.api,
-            None,
-            cx,
-        )
+        gpui::image_cache(self.session_image_cache.clone())
+            .child(render_markdown_doc(
+                &format!("{scope}:{}", doc.key),
+                parsed,
+                root,
+                &self.api,
+                Some(on_preview_image),
+                cx,
+            ))
+            .into_any_element()
     }
 }
 

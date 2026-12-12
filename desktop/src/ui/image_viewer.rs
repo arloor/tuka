@@ -931,21 +931,27 @@ pub fn render_image_viewer_overlay(
                 .on_click(move |_, _, cx| reset_btn_cb(cx)),
         );
 
-    for (id, label, icon, save) in [
-        ("copy-viewer-image", "复制图片", IconName::Copy, false),
-        ("save-viewer-image", "另存为", IconName::Download, true),
-    ] {
-        let item = current.clone();
-        let transfer = callbacks.on_transfer.clone();
-        top_actions = top_actions.child(
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .tooltip(label)
-                .accessibility_label(label)
-                .icon(Icon::new(icon).xsmall().text_color(fg_bright))
-                .on_click(move |_, _, cx| transfer(item.clone(), save, cx)),
-        );
+    let virtual_mermaid = matches!(
+        &current.source,
+        ImageSource::Resource(gpui::Resource::Uri(uri)) if crate::ui::mermaid::is_mermaid_uri(uri.as_ref())
+    );
+    if !virtual_mermaid {
+        for (id, label, icon, save) in [
+            ("copy-viewer-image", "复制图片", IconName::Copy, false),
+            ("save-viewer-image", "另存为", IconName::Download, true),
+        ] {
+            let item = current.clone();
+            let transfer = callbacks.on_transfer.clone();
+            top_actions = top_actions.child(
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .icon(Icon::new(icon).xsmall().text_color(fg_bright))
+                    .on_click(move |_, _, cx| transfer(item.clone(), save, cx)),
+            );
+        }
     }
     if let Some(feedback) = feedback {
         top_actions = top_actions.child(
